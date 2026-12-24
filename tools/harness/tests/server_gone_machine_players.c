@@ -454,6 +454,15 @@ int main(int argc, char **argv)
 		CHECK(!network_game_server_kick_machine_of_player(GONE, FALSE), "a split screen game's player was kicked");
 		CHECK(players_of(GONE) == 1, "a split screen game's player was taken out");
 	}
+	else if (!strcmp(name, "bot"))
+	{
+		/* a dedicated server's bot has a machine index no machine joined with: not taken out */
+		struct network_player bot = { (signed char)BOTS_FIRST_MACHINE, 0, NONE };
+
+		CHECK(network_game_add_player(&server.game, &bot), "fixture: no room");
+		CHECK(!network_game_server_kick_machine_of_player(BOTS_FIRST_MACHINE, FALSE), "a bot was kicked");
+		CHECK(players_of(BOTS_FIRST_MACHINE) == 1, "a bot was taken out");
+	}
 	else
 	{
 		fprintf(stderr, "unknown case %s\n", name);
