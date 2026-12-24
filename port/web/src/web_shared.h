@@ -42,7 +42,10 @@ enum
 	for (platform_ask: web_library.js's web_js_ask), -1 while it waits */
 	_web_answer = 49,
 	_web_has_touchscreen = 50, /* the page's touchscreen capability */
-	WEB_SHARED_WORDS = 51,
+	_web_touch_target_frame = 51,
+	_web_touch_target_weapon = 52,
+	_web_touch_stronger_assist = 53,
+	WEB_SHARED_WORDS = 54,
 };
 
 #define WEB_TOUCH_INPUTS 17

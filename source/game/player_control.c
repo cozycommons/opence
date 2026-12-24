@@ -1321,10 +1321,14 @@ static void get_local_player_input_blob(
 							fabs(input->throttle.j) > _real_epsilon))
 						{
 							real game_speed = game_time_get_speed();
+							extern int halo_linux_touch_stronger_assist(short gamepad_index);
+							boolean stronger = halo_linux_touch_stronger_assist(gamepad_index);
+							real friction = PIN(constants->magnetism_friction, 0.f, 1.f);
+							real adhesion = PIN(constants->magnetism_adhesion, 0.f, 1.f);
 							real input_scale = 1.f - control->magnetism_level *
-								PIN(constants->magnetism_friction, 0.f, 1.f);
+								(stronger ? friction + (1.f - friction) * 0.3f : friction);
 							real magnetism_scale = control->magnetism_level *
-								PIN(constants->magnetism_adhesion, 0.f, 1.f);
+								(stronger ? adhesion + (1.f - adhesion) * 0.3f : adhesion);
 
 							if (game_players_are_double_speed())
 							{

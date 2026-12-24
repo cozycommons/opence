@@ -43,6 +43,7 @@ symbols in this file:
 /* ---------- headers */
 
 #include "cseries.h"
+#include <string.h>
 #include "game/aim_assist.h"
 #include "game_modes.h" /* port: port/linux/game/game_modes.c */
 
@@ -63,6 +64,7 @@ symbols in this file:
 #include "scenario/scenario.h"
 #include "structures/structure_bsp_definitions.h"
 #include "structures/structures.h"
+#include "tag_files/tag_files.h"
 #include "tag_files/tag_groups.h"
 #include "units/biped_definitions.h"
 #include "units/bipeds.h"
@@ -673,6 +675,38 @@ long player_aim_projectile(long player_index, real_point3d const *position, real
 	return target_object_index;
 }
 
+enum
+{
+	_auto_fire_never,
+	_auto_fire_hold,
+	_auto_fire_tap,
+};
+
+#define TOUCH_MAGNETISM_ANGLE_SCALE 1.4f
+#define ON_TARGET_ANGLE 0.004f
+
+static int unit_auto_fire_weapon(long unit_index)
+{
+	static const char *const held[] =
+	{
+		"weapons\\assault rifle\\", "weapons\\pistol\\", "weapons\\plasma rifle\\",
+		"weapons\\needler\\", "weapons\\shotgun\\",
+	};
+	struct unit_datum *unit= unit_get(unit_index);
+	long weapon_index= unit_inventory_get_weapon(unit_index, unit->unit.current_weapon_index);
+	char const *name= weapon_index!=NONE ? tag_get_name(weapon_get(weapon_index)->definition_index) : NULL;
+	int index;
+
+	if (!name)
+		return _auto_fire_never;
+	if (strstr(name, "weapons\\plasma pistol\\"))
+		return _auto_fire_tap;
+	for (index= 0; index<(int)NUMBEROF(held); ++index)
+		if (strstr(name, held[index]))
+			return _auto_fire_hold;
+	return _auto_fire_never;
+}
+
 long local_player_aim_assist(
 	short local_player_index,
 	real *autoaim_level,
@@ -680,6 +714,8 @@ long local_player_aim_assist(
 	real_euler_angles2d *target_angular_position,
 	real_euler_angles2d *target_angular_velocity)
 {
+	extern int halo_linux_touch_stronger_assist(short gamepad_index);
+	extern void halo_linux_touch_on_target(short gamepad_index, int weapon);
 	long target_index= NONE;
 	director_perspective perspective= director_get_perspective(local_player_index);
 
@@ -703,12 +739,16 @@ long local_player_aim_assist(
 
 			if (passenger_camera_enabled(local_player_index))
 				first_person_camera_deterministic(player->unit_index, &aim_position, &aim_forward);
+			if (halo_linux_touch_stronger_assist(local_player_index))
+				parameters.magnetism_angle*= TOUCH_MAGNETISM_ANGLE_SCALE;
 			if (aim_assist(&parameters, &aim_position, &aim_forward, aiming_unit_index, player->team_index, &target))
 			{
 				real_vector3d velocity, target_velocity, magnetism_velocity;
 
 				*autoaim_level= target.autoaim_level;
 				*magnetism_level= target.magnetism_level;
+				if (target.autoaim_level>0.f && target.angle<ON_TARGET_ANGLE)
+					halo_linux_touch_on_target(local_player_index, unit_auto_fire_weapon(aiming_unit_index));
 				euler_angles2d_from_vector3d(target_angular_position, &target.vector);
 
 				object_get_velocities(player->unit_index, &velocity, NULL);

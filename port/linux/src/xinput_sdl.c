@@ -467,6 +467,37 @@ int halo_linux_touch_aiming(short gamepad_index)
 #endif
 }
 
+int halo_linux_touch_stronger_assist(short gamepad_index)
+{
+#if defined(HALO_WEB)
+	extern int host_touch_stronger_assist(void);
+	int aiming;
+
+	if (gamepad_index != 0 || !touch_input_aim_assist() || !host_touch_stronger_assist())
+		return FALSE;
+	pthread_mutex_lock(&mouse_lock);
+	aiming = touch_aimed_ms != 0 && touch_aimed_ms >= stick_aimed_ms && touch_aimed_ms >= mouse_aimed_ms;
+	pthread_mutex_unlock(&mouse_lock);
+	return aiming;
+#else
+	(void)gamepad_index;
+	return FALSE;
+#endif
+}
+
+void halo_linux_touch_on_target(short gamepad_index, int weapon)
+{
+#if defined(HALO_WEB)
+	extern void host_touch_on_target(int weapon);
+
+	if (gamepad_index == 0)
+		host_touch_on_target(weapon);
+#else
+	(void)gamepad_index;
+	(void)weapon;
+#endif
+}
+
 /* Port zero defaults to keyboard/mouse until the stick or touch aims.
    Merely having a controller connected does not enable mouse magnetism. */
 static int mouse_is_aim_device(short gamepad_index)

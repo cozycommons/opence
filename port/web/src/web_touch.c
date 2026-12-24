@@ -105,3 +105,15 @@ void host_touch_bindings(const int32_t *controls)
 		__atomic_store_n(&web_shared[_web_touch_bindings + index], controls[index], __ATOMIC_RELAXED);
 	__atomic_add_fetch(&web_shared[_web_touch_bindings_serial], 1, __ATOMIC_RELEASE);
 }
+
+int host_touch_stronger_assist(void)
+{
+	return __atomic_load_n(&web_shared[_web_touch_stronger_assist], __ATOMIC_RELAXED);
+}
+
+void host_touch_on_target(int weapon)
+{
+	__atomic_store_n(&web_shared[_web_touch_target_weapon], weapon, __ATOMIC_RELAXED);
+	__atomic_store_n(&web_shared[_web_touch_target_frame],
+		__atomic_load_n(&web_shared[_web_frames_shown], __ATOMIC_RELAXED), __ATOMIC_RELEASE);
+}
