@@ -78,6 +78,7 @@ and each bot's kills and deaths; debug.bot_trace logs each bot's state.
 #include "game/game.h"
 #include "game/game_engine.h"
 #include "game/players.h"
+#include "game/player_queues_new.h"
 #include "objects/objects.h"
 #include "units/units.h"
 #include "units/bipeds.h"
@@ -110,6 +111,7 @@ and each bot's kills and deaths; debug.bot_trace logs each bot's state.
 const char *config_string(char const *name);
 long config_integer(char const *name);
 void platform_log(char const *format, ...);
+int halo_server_mode(void);
 
 /* ---------- constants */
 
@@ -416,13 +418,21 @@ int bots_machine_is_bot(long machine_index)
 	return machine_index >= BOTS_FIRST_MACHINE && machine_index < BOTS_FIRST_MACHINE + BOTS_MAXIMUM;
 }
 
+int bots_server_always(void)
+{
+	char const *v = getenv("HALO_BOTS_ALWAYS");
+	return v && v[0] == '1';
+}
+
 void bots_network_player(long bot_index, struct network_player *player)
 {
-	/* (the Marines of Halo's campaign; eleven characters at most) */
+	/* (Halo Marines, ODSTs, and Spartan callsigns; eleven characters at most) */
 	static char const *const names[BOTS_MAXIMUM] =
 	{
 		"Johnson", "Jenkins", "Mendoza", "Bisenti", "Stacker", "Polaski", "Chips", "Kojo",
 		"Rawley", "Riley", "Wellsley", "Hall", "Fitzgerald", "Locklear", "Mitchell",
+		"Buck", "Dare", "Dutch", "Mickey", "Romeo", "Rookie", "Keyes", "Foehammer",
+		"Carter", "Kat", "Jun", "Emile", "Jorge", "Kelly", "Fred", "Linda",
 	};
 	char const *name = names[bot_index % BOTS_MAXIMUM];
 	long index;
@@ -779,7 +789,7 @@ static long bots_find_item(struct bots_bot *bot, struct unit_datum *unit, real_p
 	long current = bots_current_weapon(unit);
 	short current_value = current != NONE ? bots_weapon_value(weapon_get(current)->definition_index) : 0;
 
-	object_iterator_new(&iterator, _object_mask_weapon, 0);
+	object_iterator_new(&iterator, _object_mask_weapon | FLAG(_object_type_equipment), 0);
 	while (object_iterator_next(&iterator))
 	{
 		struct item_datum *item = item_get(iterator.index);
@@ -798,6 +808,24 @@ static long bots_find_item(struct bots_bot *bot, struct unit_datum *unit, real_p
 		distance = bots_distance3d(&item->object.position, position);
 		if (distance > maximum_distance)
 			continue;
+		if (item->object.type == _object_type_equipment)
+		{
+			char const *tag_name = tag_get_name(item->definition_index);
+			if (!tag_name)
+				continue;
+			if (strstr(tag_name, "overshield") || strstr(tag_name, "camo"))
+				score = distance - 16.0f;
+			else if (strstr(tag_name, "health") && unit->object.body_vitality < 0.78f)
+				score = distance - 12.0f;
+			else
+				continue;
+			if (score < best_score)
+			{
+				best_score = score;
+				best_index = iterator.index;
+			}
+			continue;
+		}
 		value = bots_weapon_value(item->definition_index);
 		/* (one it holds already: only its ammunition, which walking over
 		takes) */
@@ -1781,12 +1809,126 @@ static void bots_pick_roam_goal(struct bots_bot *bot, real_point3d const *positi
 	if (bots_globals.roam_point_count <= 0)
 		return;
 	bot->hunting = FALSE;
+	{
+		long mode = game_engine ? game_engine->type : game_engine_none;
+		struct player_datum *self_player = player_get(bot->player_index);
+		struct scenario *scenario = global_scenario_get();
+
+		if (mode == game_engine_ctf && self_player && scenario)
+		{
+			long held_weapon = self_player->unit_index != NONE ? bots_current_weapon(unit_get(self_player->unit_index)) : NONE;
+			boolean carrying = held_weapon != NONE && weapon_is_flag(held_weapon);
+			real_point3d obj_point;
+			boolean have_obj = FALSE;
+
+			if (carrying)
+			{
+				long fi;
+				for (fi = 0; fi < scenario->netgame_flags.count; fi++)
+				{
+					struct scenario_netgame_flag *f = TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, fi, struct scenario_netgame_flag);
+					if (f->type == _netgame_flag_ctf_flag && f->team_index == self_player->team_index)
+					{
+						obj_point = f->position;
+						have_obj = TRUE;
+						break;
+					}
+				}
+			}
+			else if (bots_random_real(bot) < 0.72f)
+			{
+				struct object_iterator oit;
+				object_iterator_new(&oit, _object_mask_weapon, 0);
+				while (object_iterator_next(&oit))
+				{
+					struct object_datum *obj = object_get(oit.index);
+					if (weapon_is_flag(oit.index) && obj->object.owner_team_index != self_player->team_index)
+					{
+						obj_point = obj->object.position;
+						have_obj = TRUE;
+						break;
+					}
+				}
+				if (!have_obj)
+				{
+					long fi;
+					for (fi = 0; fi < scenario->netgame_flags.count; fi++)
+					{
+						struct scenario_netgame_flag *f = TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, fi, struct scenario_netgame_flag);
+						if (f->type == _netgame_flag_ctf_flag && f->team_index != self_player->team_index)
+						{
+							obj_point = f->position;
+							have_obj = TRUE;
+							break;
+						}
+					}
+				}
+			}
+			if (have_obj)
+			{
+				real_point3d ground;
+				long surf = bots_surface_below(&obj_point, &ground);
+				if (surf != NONE)
+				{
+					bot->hunting = TRUE;
+					bots_set_goal(bot, _bots_goal_roam, &ground, surf);
+					return;
+				}
+			}
+		}
+		else if (mode == game_engine_oddball && self_player && bots_random_real(bot) < 0.75f)
+		{
+			long held_weapon = self_player->unit_index != NONE ? bots_current_weapon(unit_get(self_player->unit_index)) : NONE;
+			if (held_weapon == NONE || !weapon_is_flag(held_weapon))
+			{
+				struct object_iterator oit;
+				object_iterator_new(&oit, _object_mask_weapon, 0);
+				while (object_iterator_next(&oit))
+				{
+					if (weapon_is_flag(oit.index))
+					{
+						real_point3d ground;
+						long surf = bots_surface_below(&object_get(oit.index)->object.position, &ground);
+						if (surf != NONE)
+						{
+							bot->hunting = TRUE;
+							bots_set_goal(bot, _bots_goal_roam, &ground, surf);
+							return;
+						}
+					}
+				}
+			}
+		}
+		else if (mode == game_engine_king && scenario && bots_random_real(bot) < 0.80f)
+		{
+			long hills[16], hill_count = 0, fi;
+			for (fi = 0; fi < scenario->netgame_flags.count && hill_count < 16; fi++)
+			{
+				struct scenario_netgame_flag *f = TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, fi, struct scenario_netgame_flag);
+				if (f->type == _netgame_flag_hill)
+					hills[hill_count++] = fi;
+			}
+			if (hill_count > 0)
+			{
+				struct scenario_netgame_flag *chosen = TAG_BLOCK_GET_ELEMENT(
+					&scenario->netgame_flags, hills[bots_random(bot) % (unsigned long)hill_count], struct scenario_netgame_flag);
+				real_point3d ground;
+				long surf = bots_surface_below(&chosen->position, &ground);
+				if (surf != NONE)
+				{
+					bot->hunting = TRUE;
+					bots_set_goal(bot, _bots_goal_roam, &ground, surf);
+					return;
+				}
+			}
+		}
+	}
 	if (bots_random_real(bot) < bots_combat_hunt_chance(bots_globals.skill))
 	{
 		struct player_datum *player = player_get(bot->player_index);
 		struct data_iterator iterator;
 		struct player_datum *other;
-		long enemies[BOTS_MAXIMUM + MAXIMUM_LOCAL_PLAYERS];
+		long enemies[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 		long enemy_count = 0;
 
 		data_iterator_new(&iterator, player_data);
@@ -1857,7 +1999,7 @@ static void bots_choose_goal(struct bots_bot *bot, long player_index, real_point
 	if (bot->goal_kind == _bots_goal_item)
 	{
 		struct item_datum *item = (struct item_datum *)object_try_and_get_and_verify_type(bot->item_index,
-			_object_mask_weapon);
+			_object_mask_weapon | FLAG(_object_type_equipment));
 
 		if (item && item->object.parent_object_index == NONE && now - bot->goal_tick < TICKS_PER_SECOND * 15 &&
 			(bot->item_first_press_tick < bot->goal_tick || now - bot->item_first_press_tick < TICKS_PER_SECOND * 3))
@@ -3004,9 +3146,11 @@ void bots_update_actions(struct player_action *actions)
 	struct data_iterator iterator;
 	struct player_datum *player;
 	long count = 0;
+	boolean server_bots = halo_server_mode() != 0;
 
-	/* (local games alone: no other machine sees a bot) */
-	if (!game_engine_running() || !network_game_is_splitscreen_local())
+	/* Run bots in local splitscreen games or on a dedicated server (relayed to
+	   all connected clients via distributed netcode). */
+	if (!game_engine_running() || (!network_game_is_splitscreen_local() && !server_bots))
 		return;
 	data_iterator_new(&iterator, player_data);
 	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
@@ -3032,7 +3176,11 @@ void bots_update_actions(struct player_action *actions)
 		if (bot->player_index != iterator.datum_index)
 			bots_bot_reset(bot, iterator.datum_index, bot_index);
 		if (absolute_index >= 0 && absolute_index < HALO_PORT_MAXIMUM_NETWORK_PLAYERS)
+		{
 			bots_bot_update(bot, bot_index, &actions[absolute_index]);
+			if (server_bots)
+				update_server_record_bot_action((short)absolute_index, &actions[absolute_index]);
+		}
 		count++;
 	}
 	if (count)

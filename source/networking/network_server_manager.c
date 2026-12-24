@@ -1214,7 +1214,8 @@ static boolean network_game_server_remove_players_of_gone_machine(
 
 	if (!VALID_INDEX(machine_index, MAXIMUM_NETWORK_MACHINE_COUNT) ||
 		network_game_server_client_machine_is_joined_to_game(server, &server->client_machines[machine_index]) ||
-		network_game_is_splitscreen_local())
+		network_game_is_splitscreen_local() ||
+		bots_machine_is_bot(machine_index))
 	{
 		return FALSE;
 	}
@@ -1746,10 +1747,21 @@ static void network_game_server_port_bots(
 	long bot_index;
 	boolean changed = FALSE;
 
+	boolean server_mode = halo_server_mode() != 0;
+	boolean bots_always = server_mode && bots_server_always() != 0;
+
+	long human_count = 0;
+	short mode = server->game.variant.game_engine_index;
+	boolean bot_mode = (mode == game_engine_slayer || mode == game_engine_ctf ||
+		mode == game_engine_oddball || mode == game_engine_king);
+
 	if (server->state != _network_game_server_state_pregame || server->sent_start_game_message)
 		return;
-	if (network_game_is_splitscreen_local() && server->game.variant.game_engine_index == game_engine_slayer)
-		wanted = PIN(bots_wanted_count(), 0, BOTS_MAXIMUM);
+	if ((network_game_is_splitscreen_local() || server_mode) && bot_mode)
+	{
+		long limit = server_mode ? 30 : BOTS_MAXIMUM;
+		wanted = PIN(bots_wanted_count(), 0, limit);
+	}
 	for (bot_index = 0; bot_index < BOTS_MAXIMUM; bot_index++)
 		slot_of_bot[bot_index] = NONE;
 	for (slot = 0; slot < MAXIMUM_NETWORK_PLAYER_COUNT; slot++)
@@ -1762,14 +1774,31 @@ static void network_game_server_port_bots(
 			slot_of_bot[player->machine_index - BOTS_FIRST_MACHINE] = slot;
 		else if (VALID_INDEX(player->team_index, NUMBER_OF_MULTIPLAYER_TEAMS))
 		{
+			human_count++;
 			team_counts[player->team_index]++;
 			if (human_team == NONE)
 				human_team = player->team_index;
 		}
 	}
-	/* (no bots before a player is in: the lobby's own first player) */
-	if (human_team == NONE)
+	/* Dynamic human-slot yielding: bots step aside so real humans & split-screen players always fit. */
+	if (human_count > 0 && server->game.maximum_players > human_count)
+	{
+		long available_for_bots = server->game.maximum_players - human_count;
+		if (wanted > available_for_bots)
+			wanted = available_for_bots;
+	}
+	else if (human_count >= server->game.maximum_players)
+	{
 		wanted = 0;
+	}
+	/* (no bots before a player is in, unless HALO_BOTS_ALWAYS=1 benchmark mode) */
+	if (human_team == NONE)
+	{
+		if (bots_always)
+			human_team = 0;
+		else
+			wanted = 0;
+	}
 
 	/* those not wanted leave (the last first) */
 	for (bot_index = BOTS_MAXIMUM - 1; bot_index >= wanted; bot_index--)

@@ -798,6 +798,7 @@ static char const *const settable_settings[] =
 	"network.vehicle_riding", "server.vehicle_riding_override_gametype",
 	"network.coop_ally_friendly_fire", "network.coop_team_wipe", "network.shield_effects",
 	"network.allow_shield_look", "network.fire_origins",
+	"bots.count", "bots.skill", "bots.teams",
 };
 
 /* those of them the owner's console alone changes (the standard input, the
@@ -883,6 +884,9 @@ static struct
 	{ "network.coop_team_wipe", "auto|revert|respawn", NULL, NULL },
 	{ "network.shield_effects", "stock|glow|light_show|overshield|glow_overshield|light_show_overshield|players", NULL,
 		NULL },
+	{ "bots.count", NULL, "0", "30" },
+	{ "bots.skill", "recruit|easy|normal|heroic|veteran|legendary", NULL, NULL },
+	{ "bots.teams", "even|against", NULL, NULL },
 };
 
 /* the setting's values (setting_values), NONE if any is taken */

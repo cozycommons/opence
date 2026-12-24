@@ -52,6 +52,7 @@ Called from the main loop every frame (main.c).
 #include "../src/server_master.h" /* port: port/linux/src/server_master.c */
 #include "../src/server_netlist.h" /* port: port/linux/src/server_netlist.c */
 #include "../src/posix_server.h" /* port: port/linux/src/posix_server.c */
+#include "bots.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -260,12 +261,14 @@ static long server_player_count(
 	void)
 {
 	struct network_game *game = server_game();
+	boolean count_bots = bots_server_always() != 0;
 	long count = 0;
 	long index;
 
 	for (index = 0; game && index < MAXIMUM_SLOTS; index++)
 	{
-		if (network_player_is_valid(&game->players[index]))
+		if (network_player_is_valid(&game->players[index]) &&
+			(count_bots || !bots_machine_is_bot(game->players[index].machine_index)))
 			count++;
 	}
 	return count;
@@ -277,6 +280,7 @@ static long server_players_in_game(
 {
 	struct data_iterator iterator;
 	struct player_datum *player;
+	boolean count_bots = bots_server_always() != 0;
 	long count = 0;
 
 	if (!player_data || !game_engine_running())
@@ -284,7 +288,8 @@ static long server_players_in_game(
 	data_iterator_new(&iterator, player_data);
 	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
 	{
-		if (!player->quit_out_of_game)
+		if (!player->quit_out_of_game &&
+			(count_bots || !bots_machine_is_bot(player->network_player_data.machine_index)))
 			count++;
 	}
 	return count;

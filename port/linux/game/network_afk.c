@@ -28,6 +28,7 @@ joins (network_afk_machine_joined) and as each game starts.
 #include "networking/network_game_manager.h"
 #include "network_distributed.h"
 #include "network_afk.h"
+#include "bots.h"
 #include "server_director.h"
 #include "../src/server_events.h" /* port: port/linux/src/server_events.c */
 #include "../src/server_json.h" /* port: port/linux/src/server_json.c */
@@ -204,6 +205,7 @@ void network_afk_host_tick(
 
 		machine_index = distributed_player_machine(absolute_index);
 		if (player->quit_out_of_game || machine_index < 0 || machine_index >= MAXIMUM_AFK_MACHINES ||
+			bots_machine_is_bot(machine_index) ||
 			absolute_index >= MAXIMUM_TRACKED_PLAYERS)
 		{
 			continue;

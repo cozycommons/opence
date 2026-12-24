@@ -13,8 +13,8 @@ drawn for them. */
 struct player_action;
 struct network_player;
 
-/* the most bots in one game (with one player, the Xbox's 16) */
-#define BOTS_MAXIMUM 15
+/* the most bots in one game (up to 31 bots inside OpenCE's 128-machine session) */
+#define BOTS_MAXIMUM 31
 /* the first bot's machine index (the last machine indices of the session) */
 #define BOTS_FIRST_MACHINE (HALO_PORT_MAXIMUM_NETWORK_MACHINES - BOTS_MAXIMUM)
 
@@ -30,6 +30,8 @@ enum
 long bots_wanted_count(void);
 short bots_skill(void);
 short bots_teams(void);
+/* true when HALO_BOTS_ALWAYS=1 (headless dedicated-server bot stress benchmark) */
+int bots_server_always(void);
 
 /* a machine is a bot's */
 int bots_machine_is_bot(long machine_index);
