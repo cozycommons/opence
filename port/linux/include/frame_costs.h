@@ -69,6 +69,8 @@ enum frame_count
 	_frame_count_particles,
 	_frame_count_effects,
 	_frame_count_explosions,
+	/* draws of an effect gone without while its program links (d3d8_gl.c) */
+	_frame_count_draws_left_out,
 	NUMBER_OF_FRAME_COUNTS
 };
 

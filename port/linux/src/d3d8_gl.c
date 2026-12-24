@@ -39,6 +39,7 @@ Conventions carried over from the Xbox:
 #include "port_config.h"
 #include "loading_widescreen.h"
 #include "posix.h"
+#include "frame_costs.h"
 #include "main/console.h"
 #ifdef HALO_ANDROID
 #include "../../android/include/android_render_policy.h"
@@ -6889,6 +6890,10 @@ static struct program_entry *prepare_draw(BOOL immediate)
 	if (!entry)
 	{
 		stats.skipped_link++;
+#ifdef HALO_WEB
+		if (web_link_skipped)
+			frame_count(_frame_count_draws_left_out, 1)
+#endif
 		gl_check_errors("program");
 		return NULL;
 	}

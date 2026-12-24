@@ -36,7 +36,7 @@ zlib (port/third_party/zlib).
 
 #include "zlib_prefixed.h"
 
-#if !defined(HALO_ANDROID) && !defined(HALO_WEB)
+#if !defined(HALO_ANDROID)
 #define HUD_HIRES_DECODE_AHEAD
 #include <pthread.h>
 #endif
@@ -83,6 +83,12 @@ static struct
 static pthread_mutex_t decode_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t decode_finished = PTHREAD_COND_INITIALIZER;
 static int decode_running, decode_stopping;
+#ifdef HALO_WEB
+/* the pixels decoded and not drawn yet: the thread stops while they are this
+many, so that sheets never drawn (a scope's) do not fill a phone's memory */
+enum { DECODED_WAITING_BYTES = 64 << 20 };
+static unsigned long decode_waiting_bytes;
+#endif
 #endif
 
 long hud_hires_asset_count(void)
@@ -432,11 +438,9 @@ unsigned char *hud_hires_upscale_pixels(const unsigned char *bgra, unsigned long
 static unsigned char *png_decode(const unsigned char *data, unsigned long size,
 	unsigned long *png_width, unsigned long *png_height)
 {
-	unsigned char *pixels;
+	unsigned char *pixels = png_decode_rgba(data, size, 0, 8192, MAXIMUM_DECODED_SIZE, png_width, png_height);
 	unsigned long width, height, decoded_bytes;
 
-	frame_cost_scope(_frame_cost_textures,
-		pixels = png_decode_rgba(data, size, 0, 8192, MAXIMUM_DECODED_SIZE, png_width, png_height);)
 	if (!pixels && png_decode_ihdr(data, size, &width, &height, NULL, &decoded_bytes) &&
 		width <= 8192 && height <= 8192 && decoded_bytes > MAXIMUM_DECODED_SIZE)
 		platform_log("png: %lux%lu is too large to decode (more than %lu MB)", width, height,
@@ -692,8 +696,9 @@ static unsigned int upscale_texture_make(const unsigned char *bgra, unsigned lon
 unsigned int hud_hires_png_texture(const void *png, unsigned long size, unsigned long *levels)
 {
 	unsigned long width = 0, height = 0;
-	unsigned char *pixels = png_decode(png, size, &width, &height);
+	unsigned char *pixels;
 
+	frame_cost_scope(_frame_cost_textures, pixels = png_decode(png, size, &width, &height);)
 	return png_pixels_texture(pixels, width, height, levels);
 }
 
@@ -880,6 +885,7 @@ unsigned int hud_hires_override_texture(long asset, unsigned long *levels)
 
 #ifdef HUD_HIRES_DECODE_AHEAD
 		/* (its PNG decoded as the map loaded, or being decoded: waited for) */
+		frame_cost_scope_enter(_frame_cost_textures)
 		pthread_mutex_lock(&decode_lock);
 		while (textures[asset].decode_state == _decode_decoding)
 			pthread_cond_wait(&decode_finished, &decode_lock);
@@ -890,12 +896,20 @@ unsigned int hud_hires_override_texture(long asset, unsigned long *levels)
 			height = textures[asset].height;
 			textures[asset].pixels = NULL;
 			decoded = 1;
+#ifdef HALO_WEB
+			decode_waiting_bytes -= pixels ? width * height * 4 : 0;
+			pthread_cond_broadcast(&decode_finished);
+#endif
 		}
 		textures[asset].decode_state = _decode_none;
 		pthread_mutex_unlock(&decode_lock);
+		frame_cost_scope_exit()
 #endif
 		if (!decoded)
-			pixels = png_decode((const unsigned char *)embedded->png, embedded->png_size, &width, &height);
+		{
+			frame_cost_scope(_frame_cost_textures,
+				pixels = png_decode((const unsigned char *)embedded->png, embedded->png_size, &width, &height);)
+		}
 		if (!pixels)
 		{
 			platform_log("high-res hud: could not decode the texture for %s bitmap %d", embedded->tag, embedded->bitmap);
@@ -925,6 +939,10 @@ static void *decode_thread_main(void *unused)
 		unsigned char *pixels;
 
 		pthread_mutex_lock(&decode_lock);
+#ifdef HALO_WEB
+		while (decode_waiting_bytes >= DECODED_WAITING_BYTES && !decode_stopping)
+			pthread_cond_wait(&decode_finished, &decode_lock);
+#endif
 		if (decode_stopping)
 		{
 			pthread_mutex_unlock(&decode_lock);
@@ -942,6 +960,9 @@ static void *decode_thread_main(void *unused)
 		textures[asset].pixels = pixels;
 		textures[asset].width = width;
 		textures[asset].height = height;
+#ifdef HALO_WEB
+		decode_waiting_bytes += pixels ? width * height * 4 : 0;
+#endif
 		textures[asset].decode_state = _decode_done;
 		pthread_cond_broadcast(&decode_finished);
 		pthread_mutex_unlock(&decode_lock);
@@ -961,6 +982,7 @@ void hud_hires_map_unloaded(void)
 
 	pthread_mutex_lock(&decode_lock);
 	decode_stopping = 1;
+	pthread_cond_broadcast(&decode_finished);
 	while (decode_running)
 		pthread_cond_wait(&decode_finished, &decode_lock);
 	pthread_mutex_unlock(&decode_lock);
@@ -970,6 +992,9 @@ void hud_hires_map_unloaded(void)
 		textures[asset].pixels = NULL;
 		textures[asset].decode_state = _decode_none;
 	}
+#ifdef HALO_WEB
+	decode_waiting_bytes = 0;
+#endif
 #endif
 }
 
