@@ -1795,6 +1795,7 @@ static GLint prepare_draw_target;
 static void finish_shadow_programs(void);
 #elif defined(HALO_WEB)
 static void web_finish_prepared_programs(void);
+static void web_prepare_common_programs(void);
 static unsigned long web_link_map_frame;
 #endif
 
@@ -1885,6 +1886,8 @@ int render_material_prepare_mode(int enabled)
 	if (!device.gl_ready) return 0;
 	if (!enabled)
 	{
+		if (material_preparing & MATERIAL_PREPARE_STOCK)
+			web_prepare_common_programs();
 		web_finish_prepared_programs();
 		memset(device.textures, 0, sizeof(device.textures));
 		material_preparing = 0;
@@ -4633,6 +4636,12 @@ static void parse_declaration(struct vertex_shader_object *object, const DWORD *
 	}
 }
 
+#ifdef HALO_WEB
+/* by id, for web_prepare_common_programs */
+enum { WEB_VERTEX_SHADERS = 256 };
+static struct vertex_shader_object *web_vertex_shaders[WEB_VERTEX_SHADERS];
+#endif
+
 HRESULT WINAPI D3DDevice_CreateVertexShader(CONST DWORD *declaration, CONST DWORD *function, DWORD *handle, DWORD usage)
 {
 	struct vertex_shader_object *object = calloc(1, sizeof(*object));
@@ -4642,6 +4651,10 @@ HRESULT WINAPI D3DDevice_CreateVertexShader(CONST DWORD *declaration, CONST DWOR
 		return E_OUTOFMEMORY;
 	object->signature = VERTEX_SHADER_SIGNATURE;
 	object->id = device.next_vertex_shader_id++;
+#ifdef HALO_WEB
+	if (object->id < WEB_VERTEX_SHADERS)
+		web_vertex_shaders[object->id] = object;
+#endif
 	if (function)
 	{
 		/* header: program type in the low word, instruction count in the high */
@@ -5049,6 +5062,8 @@ browser: a dropped frame at each new weapon, effect and hit. A draw that only
 adds to the picture (web_link_can_wait) goes without for the frames its program
 takes to link instead, and says so here; any other draw waits as before. */
 static BOOL web_link_skipped;
+/* when the program the current draw is the first to need began to compile, 0 for a draw that found its own */
+static double web_link_began;
 /* device.frame when the map was loaded */
 static unsigned long web_link_map_frame;
 
@@ -5236,6 +5251,7 @@ static struct program_entry *program_get(GLuint vertex_shader, GLuint fragment_s
 		entry->program = shader_prepare_take(vertex_hash, fragment_hash);
 		if (!entry->program)
 		{
+			double began = emscripten_get_now();
 			GLuint vs = shader_start_compile(vertex_shader);
 			GLuint fs = shader_start_compile(fragment_shader);
 			if (!vs || !fs)
@@ -5253,6 +5269,7 @@ static struct program_entry *program_get(GLuint vertex_shader, GLuint fragment_s
 				return entry;
 			}
 			entry->linking = glCreateProgram();
+			web_link_began = began;
 			glAttachShader(entry->linking, vs);
 			glAttachShader(entry->linking, fs);
 			glLinkProgram(entry->linking);
@@ -6782,6 +6799,66 @@ static BOOL additive_zsprite_draw(const struct nv2a_pixel_shader_key *key)
 		!device.visibility_test_active;
 }
 
+#ifdef HALO_WEB
+/* The programs most maps need once a fight starts: effects, decals, shields,
+the HUD. Each row, made by tools/web_common_programs.py from the lines below,
+holds the state of the draw that needed one; its GLSL is made here as that
+draw's would be. */
+static const unsigned int web_common_programs[] =
+{
+#include "web_common_programs.inc"
+	0
+};
+enum { WEB_COMMON_IMMEDIATE = 1U << 16, WEB_COMMON_PLASMA = 1U << 17, WEB_COMMON_WORDS = 24 };
+
+static void web_log_first_draw(struct vertex_shader_object *program, BOOL immediate,
+	const struct nv2a_pixel_shader_key *key, unsigned int plasma_mask)
+{
+	const unsigned int *words = (const unsigned int *)key;
+	char text[2048];
+	int length = 0;
+	unsigned int index;
+
+	platform_log("shader first needed in play: vertex %lu/%lu%s, %.1f ms%s, blend %d, %lu frames into the map",
+		program->id, device.vertex_shader ? device.vertex_shader->id : 0, immediate ? " immediate" : "",
+		emscripten_get_now() - web_link_began, web_link_skipped ? ", drawn later" : "", gl_state.blend != 0,
+		device.frame - web_link_map_frame);
+	if (!config_boolean("debug.gpu_log_programs") || !device.vertex_shader)
+		return;
+	for (index = 0; index < sizeof(*key) / 4 && length < (int)sizeof(text) - 24; index++)
+	{
+		if (words[index])
+			length += snprintf(text + length, sizeof(text) - length, " %u:%x", index, words[index]);
+	}
+	platform_log("web program %lu %lu %d %d%s", program->id, device.vertex_shader->id, immediate != 0, plasma_mask != 0, text);
+}
+
+static void web_prepare_common_programs(void)
+{
+	struct vertex_shader_object *declaration = device.vertex_shader;
+	const unsigned int *row = web_common_programs;
+
+	while (*row)
+	{
+		struct nv2a_pixel_shader_key key;
+		unsigned int ids = row[1], count = row[0] >> WEB_COMMON_WORDS, index;
+		struct vertex_shader_object *program = ids >> 16 < WEB_VERTEX_SHADERS ? web_vertex_shaders[ids >> 16] : NULL;
+
+		device.vertex_shader = (ids & 0xffff) < WEB_VERTEX_SHADERS ? web_vertex_shaders[ids & 0xffff] : NULL;
+		memset(&key, 0, sizeof(key));
+		for (index = 0; index < count; index++)
+		{
+			if (row[2 + index * 2] < sizeof(key) / 4)
+				((unsigned int *)&key)[row[2 + index * 2]] = row[3 + index * 2];
+		}
+		if (program && program->instructions && device.vertex_shader)
+			draw_program_get(program, (row[0] & WEB_COMMON_IMMEDIATE) != 0, &key, (row[0] & WEB_COMMON_PLASMA) != 0);
+		row += 2 + count * 2;
+	}
+	device.vertex_shader = declaration;
+}
+#endif
+
 static struct program_entry *prepare_draw(BOOL immediate)
 {
 	/* (the fixed-function program compiled only with OpenGL there: not by
@@ -6877,8 +6954,13 @@ static struct program_entry *prepare_draw(BOOL immediate)
 #endif
 #ifdef HALO_WEB
 	web_link_skipped = FALSE;
+	web_link_began = 0;
 #endif
 	entry = draw_program_get(program, immediate, &key, plasma_mask);
+#ifdef HALO_WEB
+	if (web_link_began && !material_preparing)
+		web_log_first_draw(program, immediate, &key, plasma_mask);
+#endif
 #ifndef HALO_GLES
 	/* A failed shadow receiver restores the feature's collision attenuation.
 	   It is still a volume texture, so the fallback shader key is unchanged. */

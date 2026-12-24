@@ -905,6 +905,14 @@ static void set_environment_shader_pixel_shader(
 
 	if (local_pixel_shader_dirty_flag)
 	{
+		/* port: what is not set here is another renderer's last draw's, as
+		they share pixel_shader: whenever that draw was another, every
+		model's pixel shader was a new one, compiled as it was drawn. */
+		csmemset(&pixel_shader.alpha_inputs[3], 0, sizeof(pixel_shader.alpha_inputs) - 3 * sizeof(pixel_shader.alpha_inputs[0]));
+		csmemset(&pixel_shader.alpha_outputs[3], 0, sizeof(pixel_shader.alpha_outputs) - 3 * sizeof(pixel_shader.alpha_outputs[0]));
+		pixel_shader.compare_mode = 0;
+		pixel_shader.dot_mapping = 0;
+		pixel_shader.input_texture = 0;
 		pixel_shader.texture_modes = PS_TEXTUREMODES(
 			PS_TEXTUREMODES_PROJECT2D,
 			PS_TEXTUREMODES_PROJECT2D,
