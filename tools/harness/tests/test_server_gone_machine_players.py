@@ -1,5 +1,6 @@
 """The players of a machine that has left the game (network_server_manager.c): those held out of a game for a map
 download go with their machine, none is put back for a machine not in the game, and a kick takes such a player out."""
+import re
 import sys
 from pathlib import Path
 
@@ -9,7 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from harness import CHECK_FAILED, build, constant, enum_with, function, mutated, read, run, structure  # noqa: E402
 
 CASES = ['join-versions', 'gone-while-held', 'index-taken-again', 'held-not-joined', 'held-put-back', 'other-machine-gone',
-         'kick-in-game', 'kick-in-lobby', 'ban-refused', 'kick-joined', 'kick-nobody', 'kick-host', 'split-screen']
+         'kick-in-game', 'kick-in-lobby', 'ban-refused', 'kick-joined', 'kick-nobody', 'kick-host', 'split-screen',
+         'bot']
 FUNCTIONS = ('network_game_server_set_features', 'network_game_server_supports',
              'network_game_server_client_machine_is_joined_to_game', 'network_game_server_lobby_is_open',
              'network_game_server_machine_has_players', 'network_game_server_hold_map_fetcher_players',
@@ -40,8 +42,10 @@ NEGATIVE_CONTROLS = {
                           '&server->client_machines[machine_index]) ||\n\t\tnetwork_game_is_splitscreen_local()',
                           'network_game_is_splitscreen_local()'),
                          'network_game_server_remove_players_of_gone_machine', 'kick-host'),
-    'split-screen-taken-out': ((' ||\n\t\tnetwork_game_is_splitscreen_local())', ')'),
+    'split-screen-taken-out': ((' ||\n\t\tnetwork_game_is_splitscreen_local()', ''),
                                'network_game_server_remove_players_of_gone_machine', 'split-screen'),
+    'bot-taken-out': ((' ||\n\t\tbots_machine_is_bot(machine_index)', ''),
+                      'network_game_server_remove_players_of_gone_machine', 'bot'),
 }
 
 
@@ -50,11 +54,14 @@ def generated(fault=None, faulty_function=None):
     config = ''
     config += f'#define MILLISECONDS_PER_SECOND {constant(read("source/cseries/cseries.h"), "MILLISECONDS_PER_SECOND")}\n'
     config += f'#define MAXIMUM_LOCAL_PLAYERS {constant(read("source/game/players.h"), "MAXIMUM_LOCAL_PLAYERS")}\n'
+    bots_header = read('port/linux/game/bots.h')
+    config += f'#define BOTS_MAXIMUM {constant(bots_header, "BOTS_MAXIMUM")}\n'
+    config += re.search(r'^#define BOTS_FIRST_MACHINE .*$', bots_header, re.M).group(0) + '\n'
     for member in ('_network_client_machine_validated_bit', '_network_game_server_state_pregame'):
         config += enum_with(server, member) + '\n'
     config += enum_with(read('source/networking/network_messages.h'), '_message_server_remove_player_ingame') + '\n'
     messages = structure(server, 'message_server_remove_player_ingame') + '\n'
-    code = ''
+    code = function(read('port/linux/game/bots.c'), 'bots_machine_is_bot') + '\n'
     for name in FUNCTIONS:
         text = function(server, name)
         if fault and name == faulty_function:
