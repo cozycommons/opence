@@ -7946,9 +7946,15 @@ it. Android does the same: on Snapdragon, vertices and indices written
 (unsynchronized) into the frame's one stream buffer, which draws earlier
 in the frame read, were sometimes drawn wrong, as long spikes, and
 glBufferSubData into that buffer made the driver copy all of it each
-time. */
-#define WEB_CHUNK_SHIFT 12 /* 4 KB */
-#define WEB_CHUNK_CLASSES 14 /* to 32 MB */
+time.
+
+ANGLE on Metal also reads an index buffer from end to end, for restart
+indices, at the first draw of triangles after each write to it, however few
+of its indices the draw uses. So the buffers for indices start small, to be
+little larger than what is written into them. */
+#define WEB_CHUNK_VERTEX_SHIFT 12 /* 4 KB */
+#define WEB_CHUNK_INDEX_SHIFT 8 /* 256 bytes */
+#define WEB_CHUNK_CLASSES 18 /* indices to 32 MB */
 
 static BOOL stream_uses_chunks(void)
 {
@@ -7973,12 +7979,13 @@ static GLuint web_chunk_get(int indices, unsigned long size, unsigned long *capa
 {
 	struct web_chunks *chunks;
 	int chunk_class = 0;
+	int shift = indices ? WEB_CHUNK_INDEX_SHIFT : WEB_CHUNK_VERTEX_SHIFT;
 	GLuint buffer;
 
-	while (chunk_class < WEB_CHUNK_CLASSES - 1 && (1UL << (WEB_CHUNK_SHIFT + chunk_class)) < size)
+	while (chunk_class < WEB_CHUNK_CLASSES - 1 && (1UL << (shift + chunk_class)) < size)
 		chunk_class++;
 	chunks = &web_chunks[indices][device.buffer_ring][chunk_class];
-	*capacity = 1UL << (WEB_CHUNK_SHIFT + chunk_class);
+	*capacity = 1UL << (shift + chunk_class);
 	if (chunks->next == chunks->count)
 	{
 		if (chunks->count == chunks->capacity)
@@ -8793,8 +8800,15 @@ was explored, each was a wait of 20 to 40 ms. So there is a buffer for each
 frame of the ring, drawn from only in that frame, and an array kept is
 written into a frame's buffer as the frame begins, when the GPU is done with
 it (STREAM_BUFFER_RING frames on, as for the chunks). Until its frame's
-buffer has it, a draw of it uploads its indices as before. */
-#define INDEX_CACHE_BUFFER_SIZE (8 * 1024 * 1024)
+buffer has it, a draw of it uploads its indices as before.
+
+The kept arrays are in pages, a buffer each: a draw from a buffer written
+since its last draw has ANGLE read all of the buffer (web_chunk_get), which
+for one of 8 MB was several milliseconds in every frame that kept an array.
+An array too large for a page is not kept. */
+#define INDEX_CACHE_PAGE_SIZE (128 * 1024)
+#define INDEX_CACHE_PAGES 64
+#define INDEX_CACHE_SIZE (INDEX_CACHE_PAGES * INDEX_CACHE_PAGE_SIZE)
 #define INDEX_CACHE_SLOTS 8192
 #define INDEX_CACHE_PROBES 4
 #define INDEX_CACHE_ALL_FRAMES ((1u << STREAM_BUFFER_RING) - 1)
@@ -8807,7 +8821,8 @@ struct index_cache_entry
 	WORD *copy;
 	unsigned long capacity;
 	WORD minimum, maximum;
-	/* in the buffers (when kept is the epoch), or not yet: seen once */
+	/* in the pages, one after another (when kept is the epoch), or not yet:
+	seen once */
 	unsigned long offset;
 	unsigned long kept;
 	/* the frames of the ring whose buffers have it, a bit each */
@@ -8816,7 +8831,7 @@ struct index_cache_entry
 
 static struct
 {
-	GLuint buffers[STREAM_BUFFER_RING];
+	GLuint buffers[STREAM_BUFFER_RING][INDEX_CACHE_PAGES];
 	unsigned long used;
 	/* entries kept in an earlier epoch are not in the buffers */
 	unsigned long epoch;
@@ -8826,28 +8841,29 @@ static struct
 	/* the entries kept that some frame's buffer has not got yet */
 	struct index_cache_entry *pending[INDEX_CACHE_SLOTS];
 	unsigned long pending_count;
-} index_cache = { { 0 }, 0, 1, (unsigned long)-1 };
+} index_cache = { { { 0 } }, 0, 1, (unsigned long)-1 };
 
 /* writes the entry's indices, rebased, into the ring frame's buffer; FALSE
 if there is no memory to rebase them */
 static BOOL index_cache_write(const struct index_cache_entry *entry, unsigned long ring)
 {
+	GLuint *buffer = &index_cache.buffers[ring][entry->offset / INDEX_CACHE_PAGE_SIZE];
 	WORD *rebased;
 	unsigned long index;
 
-	if (!index_cache.buffers[ring])
+	if (!*buffer)
 	{
-		glGenBuffers(1, &index_cache.buffers[ring]);
-		state_element_array_buffer(index_cache.buffers[ring]);
-		glBufferData(GL_ELEMENT_ARRAY_BUFFER, INDEX_CACHE_BUFFER_SIZE, NULL, GL_STATIC_DRAW);
+		glGenBuffers(1, buffer);
+		state_element_array_buffer(*buffer);
+		glBufferData(GL_ELEMENT_ARRAY_BUFFER, INDEX_CACHE_PAGE_SIZE, NULL, GL_STATIC_DRAW);
 	}
 	rebased = malloc(entry->count * sizeof(WORD) + 2);
 	if (!rebased)
 		return FALSE;
 	for (index = 0; index < entry->count; index++)
 		rebased[index] = (WORD)(entry->copy[index] - entry->minimum);
-	state_element_array_buffer(index_cache.buffers[ring]);
-	host_gl_buffer_write(GL_ELEMENT_ARRAY_BUFFER, (unsigned int)entry->offset,
+	state_element_array_buffer(*buffer);
+	host_gl_buffer_write(GL_ELEMENT_ARRAY_BUFFER, (unsigned int)(entry->offset % INDEX_CACHE_PAGE_SIZE),
 		(unsigned int)(entry->count * sizeof(WORD)), rebased);
 	free(rebased);
 	return TRUE;
@@ -8878,17 +8894,19 @@ static void index_cache_begin_frame(void)
 	index_cache.pending_count = remaining;
 }
 
-/* the offset in this frame's buffer of the rebased indices kept for the
-array, with their extent; FALSE if it is not kept (yet) or not yet in this
+/* this frame's buffer with the rebased indices kept for the array, their
+offset in it and their extent; FALSE if it is not kept (yet) or not yet in this
 frame's buffer */
 static BOOL index_cache_get(const WORD *indices, unsigned long count, unsigned long *minimum, unsigned long *maximum,
-	unsigned long *offset)
+	GLuint *buffer, unsigned long *offset)
 {
 	unsigned long slot = (((unsigned long)indices >> 1) ^ (count * 2654435761UL)) % INDEX_CACHE_SLOTS;
 	unsigned long probe, size = count * sizeof(WORD);
 	struct index_cache_entry *entry = NULL, *oldest = NULL;
 
 	index_cache_begin_frame();
+	if (size > INDEX_CACHE_PAGE_SIZE)
+		return FALSE;
 	for (probe = 0; probe < INDEX_CACHE_PROBES; probe++)
 	{
 		struct index_cache_entry *candidate = &index_cache.entries[(slot + probe) % INDEX_CACHE_SLOTS];
@@ -8909,12 +8927,15 @@ static BOOL index_cache_get(const WORD *indices, unsigned long count, unsigned l
 				return FALSE;
 			*minimum = entry->minimum;
 			*maximum = entry->maximum;
-			*offset = entry->offset;
+			*buffer = index_cache.buffers[device.buffer_ring][entry->offset / INDEX_CACHE_PAGE_SIZE];
+			*offset = entry->offset % INDEX_CACHE_PAGE_SIZE;
 			return TRUE;
 		}
 		/* the second time the same: kept from now on, in the frames'
 		buffers as each of them begins (index_cache_begin_frame) */
-		if (index_cache.used + ((size + 15) & ~15UL) > INDEX_CACHE_BUFFER_SIZE)
+		if (index_cache.used % INDEX_CACHE_PAGE_SIZE + size > INDEX_CACHE_PAGE_SIZE)
+			index_cache.used += INDEX_CACHE_PAGE_SIZE - index_cache.used % INDEX_CACHE_PAGE_SIZE;
+		if (index_cache.used + size > INDEX_CACHE_SIZE)
 		{
 			index_cache.epoch++;
 			index_cache.used = 0;
@@ -8982,11 +9003,11 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 #endif
 #ifdef HALO_WEB
 	if (!mirrored && primitive_type != D3DPT_QUADLIST &&
-		index_cache_get(index_data, vertex_count, &minimum, &maximum, &index_offset))
+		index_cache_get(index_data, vertex_count, &minimum, &maximum, &index_buffer, &index_offset))
 	{
 		trace_draw("indexed", primitive_type, vertex_count, NULL);
 		setup_streams(device.base_vertex_index + minimum, maximum - minimum + 1);
-		state_element_array_buffer(index_cache.buffers[device.buffer_ring]);
+		state_element_array_buffer(index_buffer);
 		glDrawElements(primitive_mode(primitive_type), (GLsizei)vertex_count, GL_UNSIGNED_SHORT, (const void *)index_offset);
 		return;
 	}
