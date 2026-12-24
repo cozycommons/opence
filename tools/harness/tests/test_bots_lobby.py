@@ -1,6 +1,6 @@
-"""The real lobby of network_server_manager.c's bots (bots.count): as many as the setting asks for join a local Slayer
-game's lobby, as far as it has room, on the teams bots.teams asks for, follow the players' team changes and leave when
-fewer are asked for; none in a game other machines may join, in another gametype, or once the game has started."""
+"""The real lobby of network_server_manager.c's bots (bots.count): as many as the setting asks for join the lobby of a
+local or dedicated server's game, as far as it has room, on the teams bots.teams asks for, follow the players' team
+changes and leave when fewer are asked for; none in a player's own network game, in Race, or once the game has started."""
 
 import re
 import sys
@@ -11,22 +11,29 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from harness import CHECK_FAILED, build_with_mutex, constant, enum_with, function, mutated, read, run, structure  # noqa: E402
 
-CASES = ["fills", "room", "fewer", "even", "against", "follows-players", "never-network", "slayer-only",
-         "not-once-started", "no-player-no-bots", "names-and-machines", "population", "high-machine"]
+CASES = ["fills", "room", "fewer", "even", "against", "follows-players", "never-network", "never-race",
+         "dedicated", "always", "yields", "not-once-started", "no-player-no-bots", "names-and-machines", "population",
+         "high-machine"]
 GAME_MANAGER_FUNCTIONS = ("network_game_invalidate_player", "network_player_is_valid", "network_game_player_is_valid",
                           "network_game_add_player", "network_game_remove_player")
 
 # a fault in network_game_server_port_bots, and the case that must catch it
 NEGATIVE_CONTROLS = {
-    "bots-in-network-games": (("network_game_is_splitscreen_local() && ", ""), "never-network"),
+    "bots-in-network-games": (("(network_game_is_splitscreen_local() || server_mode) && ", ""), "never-network"),
     "high-machine-is-bot": (("server->bot_players[slot] && ", ""), "high-machine"),
-    "bots-in-any-gametype": ((" && server->game.variant.game_engine_index == game_engine_slayer", ""), "slayer-only"),
+    "bots-in-any-gametype": ((" && bot_mode)", ")"), "never-race"),
     "bots-once-started": (("server->state != _network_game_server_state_pregame || server->sent_start_game_message",
                            "server->state != _network_game_server_state_pregame"), "not-once-started"),
     "teams-not-evened": (("team_counts[1] < team_counts[0] ? 1 : 0", "1"), "even"),
     "against-the-players": (("human_team == 0 ? 1 : 0", "human_team"), "against"),
     "one-too-many-stays": (("bot_index >= wanted; bot_index--", "bot_index > wanted; bot_index--"), "fewer"),
-    "bots-alone": (("if (human_team == NONE)\n\t\twanted = 0;", ""), "no-player-no-bots"),
+    "bots-alone": (("\t\telse\n\t\t\twanted = 0;", ""), "no-player-no-bots"),
+    "never-on-a-server": (("network_game_is_splitscreen_local() || server_mode", "network_game_is_splitscreen_local()"),
+                          "dedicated"),
+    "server-limit-ignored": (("server_mode ? 30 : BOTS_MAXIMUM", "BOTS_MAXIMUM"), "dedicated"),
+    "always-off-a-server": (("server_mode && bots_server_always()", "bots_server_always()"), "always"),
+    "always-ignored": (("if (bots_always)", "if (0)"), "always"),
+    "players-not-yielded-to": (("wanted = available_for_bots;", ";"), "yields"),
     "teams-not-followed": (("else if (server->game.players[slot_of_bot[bot_index]].team_index != team_index)",
                             "else if (0)"), "follows-players"),
 }

@@ -51,6 +51,8 @@ struct network_game_server
 
 /* the world the lobby asks */
 static boolean local_game;
+static boolean dedicated;
+static boolean always;
 static long wanted;
 static short teams_setting;
 static long sends;
@@ -63,6 +65,8 @@ static struct
 } p2p;
 
 static boolean network_game_is_splitscreen_local(void) { return local_game; }
+static int halo_server_mode(void) { return dedicated; }
+static int bots_server_always(void) { return always; }
 static struct network_game_server *global_network_game_server_get(void) { return &server; }
 #define NETWORK_GAME_SERVER_NAME_TEXT_SIZE 16
 #define network_game_server_client_machine_is_loaded(server,machine) FALSE
@@ -101,6 +105,7 @@ static void lobby(short game_engine_index, long maximum)
 	for (index = 0; index < HALO_PORT_MAXIMUM_NETWORK_PLAYERS; index++)
 		network_game_invalidate_player(&server.game.players[index]);
 	local_game = TRUE;
+	dedicated = always = FALSE;
 	teams_setting = _bots_teams_even;
 	sends = 0;
 }
@@ -313,21 +318,77 @@ int main(int argc, char **argv)
 		CHECK(bots_in(&team0, &team1) == 0, "%ld bots stayed in a network game", bots_in(&team0, &team1));
 		return 0;
 	}
-	/* Slayer alone (the other gametypes' goals are not the bots' yet): none
-	in CTF, and those of a Slayer lobby leave when it becomes CTF */
-	CASE("slayer-only")
+	/* Slayer, CTF, Oddball and King of the Hill, not Race: none join its
+	lobby, and those of another lobby leave when it becomes Race */
+	CASE("never-race")
 	{
-		lobby(game_engine_ctf, 16);
+		static short const played[] = { game_engine_slayer, game_engine_ctf, game_engine_oddball, game_engine_king };
+		long index;
+
+		lobby(game_engine_race, 16);
 		player(0, 0);
 		wanted = 6;
 		network_game_server_port_bots(&server);
-		CHECK(bots_in(&team0, &team1) == 0, "%ld bots in CTF", bots_in(&team0, &team1));
-		server.game.variant.game_engine_index = game_engine_slayer;
+		CHECK(bots_in(&team0, &team1) == 0, "%ld bots in Race", bots_in(&team0, &team1));
+		for (index = 0; index < (long)NUMBEROF(played); index++)
+		{
+			server.game.variant.game_engine_index = played[index];
+			network_game_server_port_bots(&server);
+			CHECK(bots_in(&team0, &team1) == 6, "%ld bots in gametype %d, not 6", bots_in(&team0, &team1), played[index]);
+			server.game.variant.game_engine_index = game_engine_race;
+			network_game_server_port_bots(&server);
+			CHECK(bots_in(&team0, &team1) == 0, "%ld bots stayed for Race", bots_in(&team0, &team1));
+		}
+		return 0;
+	}
+	/* a dedicated server's game: bots once a player is in, 30 at most */
+	CASE("dedicated")
+	{
+		lobby(game_engine_slayer, 128);
+		local_game = FALSE;
+		dedicated = TRUE;
+		wanted = 6;
 		network_game_server_port_bots(&server);
-		CHECK(bots_in(&team0, &team1) == 6, "%ld bots in Slayer, not 6", bots_in(&team0, &team1));
-		server.game.variant.game_engine_index = game_engine_king;
+		CHECK(bots_in(&team0, &team1) == 0, "%ld bots on an empty server", bots_in(&team0, &team1));
+		player(0, 0);
 		network_game_server_port_bots(&server);
-		CHECK(bots_in(&team0, &team1) == 0, "%ld bots stayed for King of the Hill", bots_in(&team0, &team1));
+		CHECK(bots_in(&team0, &team1) == 6, "%ld bots on a server, not 6", bots_in(&team0, &team1));
+		wanted = 99;
+		network_game_server_port_bots(&server);
+		CHECK(bots_in(&team0, &team1) == 30, "%ld bots for 99 on a server, not 30", bots_in(&team0, &team1));
+		return 0;
+	}
+	/* HALO_BOTS_ALWAYS: bots on an empty dedicated server, nowhere else */
+	CASE("always")
+	{
+		lobby(game_engine_slayer, 16);
+		always = TRUE;
+		wanted = 6;
+		network_game_server_port_bots(&server);
+		CHECK(bots_in(&team0, &team1) == 0, "%ld bots in an empty local lobby", bots_in(&team0, &team1));
+		local_game = FALSE;
+		dedicated = TRUE;
+		network_game_server_port_bots(&server);
+		CHECK(bots_in(&team0, &team1) == 6, "%ld bots on an empty server, not 6", bots_in(&team0, &team1));
+		return 0;
+	}
+	/* less room than players and bots: the bots leave, not the players */
+	CASE("yields")
+	{
+		lobby(game_engine_slayer, 16);
+		player(0, 0);
+		player(1, 1);
+		wanted = 6;
+		network_game_server_port_bots(&server);
+		CHECK(bots_in(&team0, &team1) == 6, "%ld bots, not 6", bots_in(&team0, &team1));
+		server.game.maximum_players = 4;
+		network_game_server_port_bots(&server);
+		CHECK(bots_in(&team0, &team1) == 2 && server.game.player_count == 4, "%ld bots with 2 players in a game of 4",
+			bots_in(&team0, &team1));
+		server.game.maximum_players = 2;
+		network_game_server_port_bots(&server);
+		CHECK(bots_in(&team0, &team1) == 0 && server.game.player_count == 2, "%ld bots in a game its players fill",
+			bots_in(&team0, &team1));
 		return 0;
 	}
 	/* nothing changes once the game is started, nor in the game */
