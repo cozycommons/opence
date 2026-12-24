@@ -84,6 +84,7 @@ static void test_deaths(void)
 	match_stats_start(30, 0);
 	match_stats_life(a, 81, 60);
 	match_stats_kill(a, a, 1, "globals\\falling", 360);
+	CHECK(!strcmp(match_stats_cause("weapons\\pistol\\bullet"), "pistol") && !strcmp(match_stats_cause(NULL), "other"));
 	match_stats_life(a, -1, 600);
 	match_stats_life(a, 82, 690);
 	match_stats_kill(a, c, 1, "weapons\\pistol\\bullet", 700);

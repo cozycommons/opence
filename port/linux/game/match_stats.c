@@ -192,6 +192,11 @@ static int damage_cause(const char *tag)
 	return CAUSE_COUNT - 1;
 }
 
+const char *match_stats_cause(const char *damage)
+{
+	return causes[damage_cause(damage)].name;
+}
+
 void match_stats_kill(long killer, long victim, int friendly, const char *damage, long now)
 {
 	struct match_player *p;

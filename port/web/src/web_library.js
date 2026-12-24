@@ -38,6 +38,15 @@ addToLibrary({
     else console.log(message);
   },
 
+  // the same for what the game need not wait on: the C side's copy, freed here
+  web_js_post_later__proxy: 'async',
+  web_js_post_later__deps: ['free'],
+  web_js_post_later: (kind, text) => {
+    var message = UTF8ToString(text);
+    _free(text);
+    if (Module.haloMessage) Module.haloMessage(kind, message);
+  },
+
   // a question for the player (port/linux/src/sdl_platform.c's
   // platform_ask): the page's dialog, its buttons' labels one to a line; the
   // button chosen goes in the word the game waits on (web_shared.h's
