@@ -85,6 +85,8 @@ Called from the main loop every frame (main.c).
 #include "network_chat.h"
 #include "mcc_cache.h"
 #include "network_voice.h"
+#include "networking/network_game_manager.h"
+#include "bots.h"
 #include "halo_keyboard.h"
 
 #include <math.h>
@@ -107,7 +109,11 @@ void network_distributed_statistics(long *sent, long *received, long *correction
 void network_distributed_divergence(long *samples, long *apart, real *mean, real *largest);
 void network_distributed_item_statistics(long *creates, long *deletes, long *failures, long *removed);
 void network_damage_statistics(long *sent_reports, long *dealt_reports, long *rejected_reports, long *replayed_events);
+/* match_report.c's: whether the browser build's page asked for the next game */
+boolean match_report_next_game_wanted(void);
 /* xinput_sdl.c's */
+void halo_keyboard_alone_set(unsigned char alone);
+int halo_gamepad_count(void);
 void test_input_hold_action(int hold);
 void test_input_press(unsigned long buttons);
 /* menu_functions.c's: whether the client's advertised game at the index is
@@ -187,6 +193,8 @@ said at the carnage report, and the seconds since in the lobby */
 	} cues[32];
 	short cue_count;
 	short next_cue;
+	/* debug.network_test_players */
+	short local_players;
 	long cue_players;
 	long cues_start;
 } network_test;
@@ -263,6 +271,7 @@ static void network_test_read_settings(
 	snprintf(network_test.pickup_weapon, sizeof(network_test.pickup_weapon), "%s",
 		config_string("debug.network_test_pickup_weapon"));
 	network_test.score_to_win = (long)config_integer("debug.network_test_score");
+	network_test.local_players = (short)PIN(config_integer("debug.network_test_players"), 1, MAXIMUM_NUMBER_OF_LOCAL_PLAYERS);
 	network_test.cue_players = MAX(1, config_integer("debug.network_test_cue_players"));
 	network_test.cues_start = NONE;
 #ifndef HALO_WEB
@@ -711,6 +720,17 @@ static void network_test_vehicle(
 	}
 }
 
+/* (the server adds its bots once it has a player: a game started sooner has none) */
+#define BOTS_JOIN_SECONDS 2.0f
+static boolean network_test_everyone_is_in(
+	void)
+{
+	struct network_game_server *server = global_network_game_server_get();
+	struct network_game *game = server ? network_game_server_get_game(server) : NULL;
+
+	return !game || game->player_count >= MIN(network_test.local_players + bots_wanted_count(), game->maximum_players);
+}
+
 /* debug.network_test_name: the name the machine's first player takes (its
 profile's, which it joins with), in ASCII */
 static void network_test_set_name(
@@ -1153,6 +1173,9 @@ void network_test_update(
 		network_test_read_settings();
 	if (network_test.mode == _network_test_off)
 		return;
+	/* (a gamepad short of a player each: the keyboard plays alone) */
+	if (network_test.local_players > 1)
+		halo_keyboard_alone_set(halo_gamepad_count() == network_test.local_players - 1);
 
 	/* debug.network_test_chat: each client's player types "gg ez" on the
 	text chat's on-screen keyboard 32 seconds on, as a controller does, and
@@ -1450,7 +1473,14 @@ void network_test_update(
 		!main_menu_loaded && !game_engine_can_score())
 	{
 		network_test.game_over = TRUE;
-		if (game_engine_showing_postgame() && global_network_game_server_get())
+		/* (the page's button: at once, not after the engine's own scores) */
+		if (global_network_game_server_get() && match_report_next_game_wanted())
+		{
+			network_test.postgame_seconds = 0.0f;
+			network_game_server_switch_to_postgame(global_network_game_server_get());
+			network_game_server_reset_to_pregame(global_network_game_server_get());
+		}
+		else if (game_engine_showing_postgame() && global_network_game_server_get())
 		{
 			network_test.postgame_seconds += seconds;
 			if (network_test.postgame_seconds >= 3.0f && network_test_variant(network_test.variant_index + 1, NULL, 0))
@@ -1478,9 +1508,11 @@ void network_test_update(
 	{
 		network_test.game_over = FALSE;
 		network_test.postgame_seconds = 0.0f;
-		if (network_test_variant(network_test.variant_index + 1, NULL, 0))
+		/* (a local game's last variant again, not the lobby's menus) */
+		if (network_test_variant(network_test.variant_index + 1, NULL, 0) || network_test.local)
 		{
-			network_test.variant_index++;
+			if (network_test_variant(network_test.variant_index + 1, NULL, 0))
+				network_test.variant_index++;
 			network_test.started = FALSE;
 			network_test.map_set = FALSE;
 			network_test.setup_seconds = 0.0f;
@@ -1683,10 +1715,18 @@ void network_test_update(
 			}
 			if (!network_test.player_added && network_test.setup_seconds >= 0.1f && global_network_game_client_get())
 			{
+				short player;
+
 				network_test_set_name();
-				network_test.player_added = network_game_client_add_player(global_network_game_client_get(), 0);
+				network_test.player_added = TRUE;
+				for (player = 0; player < network_test.local_players; player++)
+				{
+					network_test.player_added &=
+						network_game_client_add_player(global_network_game_client_get(), player) != FALSE;
+				}
 			}
-			if (network_test.map_set && network_test.player_added && network_test.setup_seconds >= network_test.start_delay)
+			if (network_test.map_set && network_test.player_added && network_test.setup_seconds >= network_test.start_delay &&
+				(network_test_everyone_is_in() || network_test.setup_seconds >= network_test.start_delay + BOTS_JOIN_SECONDS))
 			{
 				network_test.started = TRUE;
 				network_game_client_request_immediate_start();
@@ -1718,11 +1758,14 @@ void network_test_update(
 			network_test_set_name();
 			if (create_global_network_game_client())
 			{
+				short player;
+
 				game_connection_set(_game_connection_network_client);
 				/* (the player joined to multiplayer first, as a player picking
 				their profile: the pregame screen then asks for them every
 				frame until they are in the settings) */
-				player_ui_local_player_joined_multiplayer_game(0);
+				for (player = 0; player < network_test.local_players; player++)
+					player_ui_local_player_joined_multiplayer_game(player);
 				platform_log("network test: searching for games");
 			}
 		}

@@ -384,6 +384,7 @@ symbols in this file:
 #include "memory/data.h"
 #include "networking/network_client_manager.h"
 #include "network_lobby.h" /* port: port/linux/game/network_lobby.c */
+boolean match_report_map_waits(char const *map_name, boolean known); /* port: port/linux/game/match_report.c */
 #include "network_map_vote.h" /* port: port/linux/game/network_map_vote.c */
 #include "mcc_load_network.h" /* port: bounded MCC conversion wait */
 #include "networking/network_client_message_handler.h"
@@ -1349,6 +1350,12 @@ boolean network_game_client_game_settings_updated(
 		{
 			network_event("invalid message_server_game_settings_update message received: its players");
 			return FALSE;
+		}
+		/* port: the browser build lets a map it lacks go by for a moment */
+		if (match_report_map_waits(message_packet->map.name,
+			!csstrcmp(message_packet->map.name, client->game.map.name)))
+		{
+			return TRUE;
 		}
 		if (csstrcmp(message_packet->map.name, client->game.map.name) ||
 			/* port: MCC validation also belongs to the advertised origin in the name tail. */

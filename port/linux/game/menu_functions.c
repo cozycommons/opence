@@ -3559,6 +3559,7 @@ boolean playlist_profile_get_options(long index, struct game_variant_options *op
 boolean input_get_key(struct key_stroke *key);
 boolean game_engine_running(void);
 void game_engine_end_game(void);
+void match_report_cut_short(void); /* match_report.c */
 void game_engine_override_map_name(char const *map_name);
 void game_engine_override_game_variant(struct game_variant const *variant);
 /* the platform layer's */
@@ -7462,6 +7463,7 @@ static boolean pause_end_game(void)
 {
 	if (!global_network_game_server_get() || !game_engine_running())
 		return campaign_fail();
+	match_report_cut_short();
 	game_engine_end_game();
 	return TRUE;
 }

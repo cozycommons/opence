@@ -741,6 +741,7 @@ function showFatal(text) {
   $('fatal-text').textContent = text;
   $('fatal-log').textContent = log.slice(-60).join('\n');
   $('fatal').hidden = false;
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   if (document.exitPointerLock) document.exitPointerLock();
 }
 
@@ -875,6 +876,10 @@ async function play() {
       haloP2P: (command, connection, bytes) => window.HaloP2P.command(command, connection, bytes),
       haloMccStorage: (action, payload) => window.HaloMapStorage.dispatch(action, payload),
       haloMessage: (kind, text) => {
+        if (kind === 7) {
+          window.dispatchEvent(new CustomEvent('halo-match', { detail: JSON.parse(text) }));
+          return;
+        }
         logLine(text);
         if (kind === 2) showInvite(text);
         if (kind === 3) showFatal(text);

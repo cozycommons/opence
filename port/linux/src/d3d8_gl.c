@@ -784,10 +784,11 @@ struct program_entry
 #endif
 	GLuint program;
 #ifdef HALO_WEB
-	/* the program while it links (web_link_finish), and device.frame when
-	that was last asked about */
+	/* the program while it links (web_link_finish), device.frame when that
+	was last asked about, and SDL's time when it started */
 	GLuint linking;
 	unsigned long link_frame;
+	unsigned long long link_started;
 #endif
 	GLint constants;
 	GLint viewport_scale;
@@ -5050,6 +5051,8 @@ static BOOL web_link_skipped;
 /* device.frame when the map was loaded */
 static unsigned long web_link_map_frame;
 
+enum { WEB_LINK_SKIP_MILLISECONDS = 1000 };
+
 static BOOL web_link_can_wait(void)
 {
 	static int parallel = -1;
@@ -5089,7 +5092,8 @@ static struct program_entry *web_link_finish(struct program_entry *entry, BOOL p
 			entry->link_frame = device.frame;
 			glGetProgramiv(entry->linking, 0x91B1 /* GL_COMPLETION_STATUS_KHR */, &ready);
 		}
-		if (!ready)
+		/* (a driver that never says a program is ready is waited for) */
+		if (!ready && SDL_GetTicks() - entry->link_started < WEB_LINK_SKIP_MILLISECONDS)
 		{
 			web_link_skipped = TRUE;
 			return NULL;
@@ -5252,6 +5256,7 @@ static struct program_entry *program_get(GLuint vertex_shader, GLuint fragment_s
 			glAttachShader(entry->linking, fs);
 			glLinkProgram(entry->linking);
 			entry->link_frame = device.frame;
+			entry->link_started = SDL_GetTicks();
 			/* (listed now, so that the same GLSL under other names waits
 			for this link too) */
 			program_list_by_hash(entry, vertex_hash, fragment_hash);

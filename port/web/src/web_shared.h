@@ -53,7 +53,10 @@ enum
 	_web_frame_ring_size = 55,
 	_web_frame_ring = 56,
 	WEB_FRAME_RING = 256,
-	WEB_SHARED_WORDS = _web_frame_ring + WEB_FRAME_RING * 2,
+	/* the page's: set to start a local game's next round from its scores
+	(network_test.c), which sets it back to 0 */
+	_web_next_game = _web_frame_ring + WEB_FRAME_RING * 2,
+	WEB_SHARED_WORDS,
 };
 
 #define WEB_TOUCH_INPUTS 17

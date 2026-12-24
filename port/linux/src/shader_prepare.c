@@ -125,7 +125,7 @@ static int prepare_write(char const *path, uint64_t map, unsigned count)
 static struct {
     SDL_Thread *thread;
     SDL_AtomicInt done;
-    unsigned saved, seen, quiet, count;
+    unsigned saved, seen, quiet, count, failures;
     int good;
 } prepare_saver;
 
@@ -144,7 +144,12 @@ static void prepare_save_wait(void)
     if (!prepare_saver.thread) return;
     SDL_WaitThread(prepare_saver.thread, NULL);
     prepare_saver.thread = NULL;
-    if (prepare_saver.good) prepare_saver.saved = prepare_saver.count;
+    if (prepare_saver.good) {
+        prepare_saver.saved = prepare_saver.count;
+        prepare_saver.failures = 0;
+    } else if (prepare_saver.failures < 6) {
+        prepare_saver.failures++;
+    }
 }
 
 void shader_prepare_frame(void)
@@ -159,7 +164,8 @@ void shader_prepare_frame(void)
         prepare_saver.quiet = 0;
         return;
     }
-    if (++prepare_saver.quiet < PREPARE_SAVE_FRAMES) return;
+    /* (full storage: each failure doubles the wait for the next try) */
+    if (++prepare_saver.quiet < (unsigned)PREPARE_SAVE_FRAMES << prepare_saver.failures) return;
     prepare_saver.quiet = 0;
     prepare_saver.count = prepare.count;
     SDL_SetAtomicInt(&prepare_saver.done, 0);
@@ -328,6 +334,7 @@ void shader_prepare_begin(char const *map, shader_prepare_load_fn load, shader_p
     prepare.active = 1;
 #ifdef HALO_WEB
     prepare_saver.saved = prepare_saver.seen = prepare.count;
+    prepare_saver.failures = 0;
 #endif
     platform_log("shader preparation: %u recipes, %u cached, %u linked in %.1f ms",
         prepare.count, loaded, linked, (SDL_GetTicksNS() - started) / 1e6);
