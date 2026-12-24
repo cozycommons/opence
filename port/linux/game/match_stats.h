@@ -22,6 +22,8 @@ void match_stats_start(int ticks_per_second, int late);
 void match_stats_join(long player, int from_start);
 void match_stats_streak(long player, int kills, int deaths, int row, int multiple);
 void match_stats_life(long player, long unit, long now);
+/* the weapon's name for a damage tag's, "other" when it is none known */
+const char *match_stats_cause(const char *damage);
 void match_stats_kill(long killer, long victim, int friendly, const char *damage, long now);
 void match_stats_scores(const struct match_score *scores, int count, long now);
 void match_stats_lead(struct server_json *json, int teams, int cut_short, long winner, int row);

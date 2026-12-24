@@ -4,8 +4,8 @@ MATCH_REPORT.C
 The browser build tells its page when a multiplayer game starts and how it
 ended (web_library.js's web_js_post, kind 7, as JSON): the map, the gametype,
 the teams' scores and each player's score, kills, deaths, result and stats, as this
-machine's own scoreboard has them; and a host's map it does not have. The
-other builds compile this to nothing.
+machine's own scoreboard has them; each kill, for the page's kill feed; and a
+host's map it does not have. The other builds compile this to nothing.
 
 Called from the main loop every frame (main.c).
 */
@@ -37,9 +37,12 @@ Called from the main loop every frame (main.c).
 #include "custom_edition_cache.h"
 #include "mcc_cache.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 void web_js_post(int kind, const char *text);
+/* the same without waiting for the page, which frees the text */
+void web_js_post_later(int kind, char *text);
 
 enum
 {
@@ -128,14 +131,60 @@ void match_report_statistics(long player_index, const struct game_statistics *st
 		statistics->kills_in_a_row, statistics->multiple_kills);
 }
 
+static void match_report_name(char *name, const struct player_datum *player)
+{
+	short index;
+
+	for (index = 0; index < (short)NUMBEROF(player->name) && player->name[index]; index++)
+		name[index] = player->name[index] >= 32 && player->name[index] < 127 ? (char)player->name[index] : '?';
+	name[index] = 0;
+}
+
+static void match_report_feed_player(struct server_json *json, const char *key, long player_index)
+{
+	const struct player_datum *player = player_get(player_index);
+	char name[NUMBEROF(player->name) + 1];
+
+	match_report_name(name, player);
+	server_json_object_begin(json, key);
+	server_json_string(json, "name", name);
+	server_json_integer(json, "team", game_engine_get_variant()->universal_variant.teams ? (long long)player->team_index : -1);
+	server_json_boolean(json, "local", player->local_player_index != NONE);
+	server_json_object_end(json);
+}
+
+static void match_report_feed(long killer, long victim, boolean friendly, const char *damage)
+{
+	struct server_json json;
+	char *text;
+
+	server_json_begin(&json);
+	server_json_object_begin(&json, NULL);
+	server_json_string(&json, "event", "kill");
+	server_json_string(&json, "cause", match_stats_cause(damage));
+	server_json_boolean(&json, "friendly", friendly && killer != NONE && killer != victim);
+	match_report_feed_player(&json, "victim", victim);
+	if (killer != NONE && killer != victim)
+		match_report_feed_player(&json, "killer", killer);
+	else
+		server_json_boolean(&json, "suicide", killer == victim);
+	server_json_object_end(&json);
+	text = json.failed ? NULL : strdup(server_json_text(&json));
+	if (text)
+		web_js_post_later(WEB_POST_MATCH, text);
+	server_json_free(&json);
+}
+
 void match_report_kill(long killer, long victim, boolean friendly)
 {
 	extern const struct damage_data *match_report_damage;
+	const char *damage = match_report_damage ? tag_get_name(match_report_damage->definition_index) : NULL;
 
 	if (match_report_damage && TEST_FLAG(match_report_damage->flags, _damage_no_statistics_bit))
 		return;
-	match_stats_kill(killer, victim, friendly,
-		match_report_damage ? tag_get_name(match_report_damage->definition_index) : NULL, game_time_get());
+	match_stats_kill(killer, victim, friendly, damage, game_time_get());
+	if (!player_get(victim)->quit_out_of_game)
+		match_report_feed(killer, victim, friendly, damage);
 	if (!network_game_distributed_client())
 	{
 		match_report_statistics(victim, &player_get(victim)->statistics);
@@ -249,7 +298,6 @@ static void match_report_post(
 		{
 			char name[NUMBEROF(player->name) + 1];
 			long won = game_engine_did_player_win(players[row]);
-			short index;
 			const struct game_statistics *statistics;
 
 			player = player_get(players[row]);
@@ -259,9 +307,7 @@ static void match_report_post(
 				winning_row = row;
 			}
 			statistics = &player->statistics;
-			for (index = 0; index < (short)NUMBEROF(player->name) && player->name[index]; index++)
-				name[index] = player->name[index] >= 32 && player->name[index] < 127 ? (char)player->name[index] : '?';
-			name[index] = 0;
+			match_report_name(name, player);
 			server_json_object_begin(&json, NULL);
 			server_json_string(&json, "name", name);
 			server_json_integer(&json, "team", teams ? (long long)player->team_index : -1);
