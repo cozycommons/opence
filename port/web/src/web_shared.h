@@ -56,10 +56,48 @@ enum
 	/* the page's: set to start a local game's next round from its scores
 	(network_test.c), which sets it back to 0 */
 	_web_next_game = _web_frame_ring + WEB_FRAME_RING * 2,
-	WEB_SHARED_WORDS,
+	/* the page's: set to stop the frame costs being recorded (frame_costs.h) */
+	_web_frame_costs_off = _web_next_game + 1,
+	/* the game's: the address of the frame costs' ring (0 in an older
+	halo.wasm), of WEB_FRAME_RING records of WEB_FRAME_COST_WORDS words
+	(web_frame_costs.c), the count of the frames recorded, and whether the
+	browser times the GPU */
+	_web_frame_costs = _web_frame_costs_off + 1,
+	_web_frame_cost_words = _web_frame_costs + 1,
+	_web_frame_costs_recorded = _web_frame_cost_words + 1,
+	_web_gpu_timed = _web_frame_costs_recorded + 1,
+	/* the game's: what is played. The gametype (game_engine.h's; 0 the
+	campaign), the players, how many of them are bots, those of this machine
+	and the map's name, in bytes */
+	_web_scene_mode = _web_gpu_timed + 1,
+	_web_scene_players = _web_scene_mode + 1,
+	_web_scene_bots = _web_scene_players + 1,
+	_web_scene_local_players = _web_scene_bots + 1,
+	_web_scene_map = _web_scene_local_players + 1,
+	WEB_SCENE_MAP_WORDS = 8,
+	WEB_SHARED_WORDS = _web_scene_map + WEB_SCENE_MAP_WORDS,
 };
 
 #define WEB_TOUCH_INPUTS 17
+
+/* a frame's record: its number plus one, the browser's time of it, how late
+its callback began (-1 unknown), the GPU's time for it (-1 not measured, -2
+not known yet), its events (frame_costs.h's _frame_event_*), the game's tick
+and which match it belongs to (0 the menu's); then from WEB_FRAME_COST_TIMES the time of each cost and from
+WEB_FRAME_COST_COUNTS each count. Times are microseconds */
+enum
+{
+	_web_cost_frame = 0,
+	_web_cost_time = 1,
+	_web_cost_late = 2,
+	_web_cost_gpu = 3,
+	_web_cost_events = 4,
+	_web_cost_tick = 5,
+	_web_cost_match = 6,
+	WEB_FRAME_COST_TIMES = 8,
+	WEB_FRAME_COST_COUNTS = 32,
+	WEB_FRAME_COST_WORDS = 56,
+};
 
 /* the words (web_main.c) */
 extern volatile int32_t web_shared[WEB_SHARED_WORDS];

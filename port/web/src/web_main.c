@@ -19,6 +19,7 @@ game (shell_xbox.c's main, renamed halo_game_main by tools/web_build.py).
 
 #include "web_shared.h"
 #include "web_memory.h"
+#include "../../linux/include/frame_costs.h"
 
 int halo_game_main(void);
 /* web_net.c: the arguments, for posix_command_line_argument */
@@ -40,6 +41,8 @@ EMSCRIPTEN_KEEPALIVE volatile int32_t *web_state(void)
 since its callback began, in milliseconds (0 outside one) */
 double web_js_frame_time(void);
 double web_js_frame_work(void);
+/* web_library.js: how long after that time its callback began (-1 unknown) */
+double web_js_frame_late(void);
 
 void web_frame_shown(void)
 {
@@ -49,6 +52,9 @@ void web_frame_shown(void)
 	__atomic_store_n(&web_shared[slot], (int32_t)(uint32_t)(uint64_t)(web_js_frame_time() * 1000.0), __ATOMIC_RELAXED);
 	__atomic_store_n(&web_shared[slot + 1], (int32_t)(web_js_frame_work() * 1000.0), __ATOMIC_RELAXED);
 	__atomic_store_n(&web_shared[_web_frames_shown], (int32_t)(frame + 1), __ATOMIC_RELEASE);
+#ifdef HALO_FRAME_COSTS
+	frame_costs_shown(frame, web_js_frame_time(), web_js_frame_late());
+#endif
 }
 
 /* ---------- start */

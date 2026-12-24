@@ -69,7 +69,7 @@ static struct
 	unsigned long since;
 } map_wait;
 
-static char const *match_report_map_name(
+char const *match_report_map_name(
 	void)
 {
 	struct network_game_server *server = global_network_game_server_get();

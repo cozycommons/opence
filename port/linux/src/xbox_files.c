@@ -22,6 +22,7 @@ matched case-insensitively, like the Xbox's FATX volumes.
 #include "server_mode.h"
 #include "steam_workshop.h"
 #include "mcc_local_package.h"
+#include "frame_costs.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -705,7 +706,10 @@ BOOL WINAPI ReadFile(HANDLE handle, LPVOID buffer, DWORD count, LPDWORD bytes_re
 
 	if (!file)
 		return FALSE;
-	result = read_at(file, buffer, count, &done, overlapped != NULL, overlapped ? overlapped_offset(overlapped) : 0);
+	frame_cost_scope(_frame_cost_storage,
+		result = read_at(file, buffer, count, &done, overlapped != NULL, overlapped ? overlapped_offset(overlapped) : 0);)
+	frame_count(_frame_count_reads, 1)
+	frame_count(_frame_count_read_bytes, done)
 	if (bytes_read)
 		*bytes_read = done;
 	if (overlapped)
@@ -726,7 +730,10 @@ BOOL WINAPI WriteFile(HANDLE handle, LPCVOID buffer, DWORD count, LPDWORD bytes_
 
 	if (!file)
 		return FALSE;
-	result = write_at(file, buffer, count, &done, overlapped != NULL, overlapped ? overlapped_offset(overlapped) : 0);
+	frame_cost_scope(_frame_cost_storage,
+		result = write_at(file, buffer, count, &done, overlapped != NULL, overlapped ? overlapped_offset(overlapped) : 0);)
+	frame_count(_frame_count_writes, 1)
+	frame_count(_frame_count_write_bytes, done)
 	if (bytes_written)
 		*bytes_written = done;
 	if (overlapped)
@@ -763,7 +770,10 @@ BOOL WINAPI ReadFileEx(HANDLE handle, LPVOID buffer, DWORD count, LPOVERLAPPED o
 			SetLastError(ERROR_INVALID_PARAMETER);
 		return FALSE;
 	}
-	result = read_at(file, buffer, count, &done, TRUE, overlapped_offset(overlapped));
+	frame_cost_scope(_frame_cost_storage,
+		result = read_at(file, buffer, count, &done, TRUE, overlapped_offset(overlapped));)
+	frame_count(_frame_count_reads, 1)
+	frame_count(_frame_count_read_bytes, done)
 	overlapped->Internal = result ? ERROR_SUCCESS : GetLastError();
 	if (result && done == 0 && count > 0)
 		overlapped->Internal = ERROR_HANDLE_EOF;
@@ -786,7 +796,10 @@ BOOL WINAPI WriteFileEx(HANDLE handle, LPCVOID buffer, DWORD count, LPOVERLAPPED
 			SetLastError(ERROR_INVALID_PARAMETER);
 		return FALSE;
 	}
-	result = write_at(file, buffer, count, &done, TRUE, overlapped_offset(overlapped));
+	frame_cost_scope(_frame_cost_storage,
+		result = write_at(file, buffer, count, &done, TRUE, overlapped_offset(overlapped));)
+	frame_count(_frame_count_writes, 1)
+	frame_count(_frame_count_write_bytes, done)
 	overlapped->Internal = result ? ERROR_SUCCESS : GetLastError();
 	overlapped->InternalHigh = done;
 	platform_queue_apc(file_completion_apc, (void *)completion_routine, overlapped, NULL);

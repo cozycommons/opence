@@ -17,6 +17,7 @@ memory_watch.c detects that by write-protecting the pages.
 */
 
 #include "xgpu.h"
+#include "frame_costs.h"
 #include "hud_hires.h"
 #include "menu_files.h"
 #include "text_hires.h"
@@ -2026,8 +2027,10 @@ GLuint xgpu_texture_get(const DWORD *resource, const D3DCOLOR *palette, GLenum *
 					entry->description.height, entry->size, entry->generation,
 					ones * 100 / entry->size, zeros * 100 / entry->size);
 			}
+			frame_cost_scope_enter(_frame_cost_textures)
 			upload(entry->texture, entry->target, &entry->description, (const unsigned char *)entry->address, palette,
 				custom_edition_texels_order(entry->address));
+			frame_cost_scope_exit()
 			/* A guest write during transfer makes the classification uncertain. */
 			if (entry->description.base_opaque && watch_serial != memory_watch_serial())
 				entry->description.base_opaque = FALSE;

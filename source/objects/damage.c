@@ -103,6 +103,7 @@ symbols in this file:
 
 #include "cseries.h"
 #include "damage.h"
+#include "frame_costs.h" /* port: port/linux/include/frame_costs.h */
 #include "game_modes.h" /* port: port/linux/game/game_modes.c */
 #include "ai/ai.h"
 #include "cseries/errors.h"
@@ -1986,6 +1987,7 @@ void area_of_effect_cause_damage(
 	long object_indices[HALO_PORT_MAXIMUM_AREA_OF_EFFECT_OBJECTS];
 	short object_count;
 
+	frame_count(_frame_count_explosions, 1)
 	object_count = objects_in_sphere(
 		0,
 		0,

@@ -78,6 +78,7 @@ symbols in this file:
 #include "scenario/scenario.h" /* port: game_time_menu_scene */
 #include "scenario/scenario_definitions.h"
 #include "profile_sections.h" /* port: port/linux/include/profile_sections.h */
+#include "frame_costs.h" /* port: port/linux/include/frame_costs.h */
 #include "mcc_game_speed.h" /* port: port/linux/game/mcc_game_speed.c */
 /* port/linux/game/network_distributed.c's */
 void network_distributed_tick(void);
@@ -521,7 +522,11 @@ void game_time_update(
 					long ticks_behind = game_time_distributed_target - game_time_globals->local_time;
 					long extra_ticks = MIN(ticks_elapsed, ticks_behind - ticks_elapsed);
 					if (extra_ticks > 0)
-						ticks_elapsed += MIN(extra_ticks, TICKS_PER_SECOND - ticks_elapsed);
+					{
+						extra_ticks = MIN(extra_ticks, TICKS_PER_SECOND - ticks_elapsed);
+						ticks_elapsed += extra_ticks;
+						frame_count(_frame_count_extra_ticks, extra_ticks)
+					}
 				}
 
 				final_local_time = game_time_globals->local_time + ticks_elapsed;
@@ -560,7 +565,8 @@ void game_time_update(
 
 					for (update_index = 0; update_index < server_updates; update_index++)
 					{
-						game_tick();
+						frame_count(_frame_count_ticks, 1)
+						frame_cost_scope(_frame_cost_simulation, game_tick();)
 						profile_scope(game_time_render_interpolation_tick_section, render_interpolation_tick();)
 						game_time_globals->server_time++;
 						game_time_globals->local_time++;

@@ -8,6 +8,8 @@ The services the Android host gives the OpenGL ES renderer
 #include <GLES3/gl3.h>
 #include <string.h>
 
+#include "frame_costs.h"
+
 /* (Emscripten's, for WebGL 2's getBufferSubData) */
 void glGetBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, void *data);
 
@@ -53,7 +55,10 @@ completeness) */
 void host_gl_read_buffer(unsigned int buffer, unsigned int offset, unsigned int size, void *data)
 {
 	glBindBuffer(GL_COPY_READ_BUFFER, buffer);
+	frame_count(_frame_count_gpu_waits, 1)
+	frame_cost_scope_enter(_frame_cost_gpu_wait)
 	glGetBufferSubData(GL_COPY_READ_BUFFER, (GLintptr)offset, (GLsizeiptr)size, data);
+	frame_cost_scope_exit()
 	glBindBuffer(GL_COPY_READ_BUFFER, 0);
 }
 
@@ -63,6 +68,8 @@ the GPU first when a queued draw reads the buffer, so the renderer writes
 each draw's uploads into a buffer of their own: web_chunk_get, d3d8_gl.c.) */
 void host_gl_buffer_write(unsigned int target, unsigned int offset, unsigned int size, const void *data)
 {
+	frame_count(_frame_count_buffers, 1)
+	frame_count(_frame_count_buffer_bytes, size)
 	glBufferSubData((GLenum)target, (GLintptr)offset, (GLsizeiptr)size, data);
 }
 

@@ -91,6 +91,7 @@ symbols in this file:
 /* port: static transparent part links for the newly loaded model tags. */
 #include "models/models.h"
 #include "structure_culling.h" /* port: port/linux/game/structure_culling.c */
+#include "frame_costs.h" /* port: port/linux/include/frame_costs.h */
 #include "network_chat.h" /* port: port/linux/game/network_chat.c */
 
 /* ---------- constants */
@@ -340,28 +341,28 @@ static void render_window(
 	parameters.window_index = render.window_index;
 	parameters.fog = render.fog;
 
-	structure_visibility_compute();
+	frame_cost_scope(_frame_cost_visibility, structure_visibility_compute();)
 	player_effect_get_screen_flash(local_player_index, &parameters.screen_flash);
 	rasterizer_window_begin(&parameters);
 
 	if (!bink_playback_in_progress())
 	{
 		build_sprite_prepare_for_window();
-		render_sky();
-		first_person_weapon_render_update();
-		lights_preprocess_scene();
+		frame_cost_scope(_frame_cost_draw_world, render_sky();)
+		frame_cost_scope(_frame_cost_draw_objects, first_person_weapon_render_update();)
+		frame_cost_scope(_frame_cost_visibility, lights_preprocess_scene();)
 		/* port: feature-owned depth maps after submission, before lighting.
 		The original Classic shadow passes remain unchanged. */
 		modern_shadows_prepare(rasterizer_target == _render_target_primary);
-		render_objects();
-		structure_render_preprocess();
+		frame_cost_scope(_frame_cost_draw_objects, render_objects();)
+		frame_cost_scope(_frame_cost_draw_world, structure_render_preprocess();)
 		/* port: identify world receivers without modifying model lighting. */
 		modern_shadows_environment_receivers(rasterizer_target == _render_target_primary);
-		structure_render_lightmaps();
+		frame_cost_scope(_frame_cost_draw_world, structure_render_lightmaps();)
 		modern_shadows_environment_receivers(FALSE);
 		rasterizer_lens_flares_submit_occlusion_tests();
-		render_object_shadows();
-		lights_render_diffuse();
+		frame_cost_scope(_frame_cost_draw_objects, render_object_shadows();)
+		frame_cost_scope(_frame_cost_draw_world, lights_render_diffuse();)
 
 		rasterizer_decals_begin(_decal_layer_light);
 		for (rendered_cluster_index = 0;
@@ -381,7 +382,7 @@ static void render_window(
 		}
 		rasterizer_decals_end();
 
-		structure_render_diffuse_texture();
+		frame_cost_scope(_frame_cost_draw_world, structure_render_diffuse_texture();)
 
 		rasterizer_decals_begin(_decal_layer_primary);
 		for (rendered_cluster_index = 0;
@@ -401,19 +402,19 @@ static void render_window(
 		}
 		rasterizer_decals_end();
 
-		lights_render_specular();
-		structure_render_specular_lightmaps();
-		structure_render_reflection_lightmap_masks();
-		structure_render_reflection_mirrors();
-		structure_render_reflections();
-		structure_render_transparent_geometry();
-		structure_render_fog();
+		frame_cost_scope(_frame_cost_draw_world, lights_render_specular();)
+		frame_cost_scope(_frame_cost_draw_world, structure_render_specular_lightmaps();)
+		frame_cost_scope(_frame_cost_draw_world, structure_render_reflection_lightmap_masks();)
+		frame_cost_scope(_frame_cost_draw_world, structure_render_reflection_mirrors();)
+		frame_cost_scope(_frame_cost_draw_world, structure_render_reflections();)
+		frame_cost_scope(_frame_cost_draw_world, structure_render_transparent_geometry();)
+		frame_cost_scope(_frame_cost_draw_world, structure_render_fog();)
 		game_engine_post_rasterize_objects();
-		weather_particle_systems_render();
-		render_particles();
-		particle_systems_render();
-		render_contrails_normal();
-		rasterizer_transparent_geometry_draw(TRUE);
+		frame_cost_scope(_frame_cost_draw_effects, weather_particle_systems_render();)
+		frame_cost_scope(_frame_cost_draw_effects, render_particles();)
+		frame_cost_scope(_frame_cost_draw_effects, particle_systems_render();)
+		frame_cost_scope(_frame_cost_draw_effects, render_contrails_normal();)
+		frame_cost_scope(_frame_cost_draw_effects, rasterizer_transparent_geometry_draw(TRUE);)
 
 		rasterizer_decals_begin(_decal_layer_water);
 		for (rendered_cluster_index = 0;
@@ -424,11 +425,11 @@ static void render_window(
 		}
 		rasterizer_decals_end();
 
-		structure_render_detail_objects();
-		rasterizer_transparent_geometry_draw(FALSE);
+		frame_cost_scope(_frame_cost_draw_world, structure_render_detail_objects();)
+		frame_cost_scope(_frame_cost_draw_effects, rasterizer_transparent_geometry_draw(FALSE);)
 		rasterizer_transparent_geometry_stop();
-		structure_render_fog_screen();
-		rasterizer_lens_flares_draw();
+		frame_cost_scope(_frame_cost_draw_world, structure_render_fog_screen();)
+		frame_cost_scope(_frame_cost_draw_effects, rasterizer_lens_flares_draw();)
 		/* port: the 3D view tone mapped (display.hdr) and antialiased
 		(display.anti_aliasing), before the HUD and menus are drawn over it */
 		if (rasterizer_target == _render_target_primary)
@@ -450,11 +451,11 @@ static void render_window(
 				rasterizer_camera->viewport_bounds.x1,
 				rasterizer_camera->viewport_bounds.y1);
 		}
-		interface_draw_screen();
+		frame_cost_scope(_frame_cost_draw_interface, interface_draw_screen();)
 		rasterizer_screen_flash();
 		/* port: the view's menus centred in it (a quarter's are 320 wide) */
 		halo_screen_ui_offset_view(rasterizer_camera->viewport_bounds.x1 - rasterizer_camera->viewport_bounds.x0);
-		render_ui_widgets(local_player_index, &rasterizer_camera->viewport_bounds);
+		frame_cost_scope(_frame_cost_draw_interface, render_ui_widgets(local_player_index, &rasterizer_camera->viewport_bounds);)
 		/* port: a network game's text chat over its lobby's menus */
 		network_chat_draw_screen();
 		halo_screen_ui_offset(FALSE);

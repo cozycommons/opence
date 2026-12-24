@@ -388,6 +388,7 @@ symbols in this file:
 #include "map_share.h" /* port: port/linux/game/map_share.c */
 #include "discord_presence.h" /* port: port/linux/game/discord_presence.c */
 #include "profile_sections.h" /* port: port/linux/include/profile_sections.h */
+#include "frame_costs.h" /* port: port/linux/include/frame_costs.h */
 #ifdef HALO_PROFILE
 #include "profile_trace.h" /* port: port/linux/src/profile_trace.c */
 #endif
@@ -2050,7 +2051,7 @@ void main_pregame_render(
 	static struct render_window window;
 
 	collision_log_continue_period(TRUE);
-	sound_render();
+	frame_cost_scope(_frame_cost_audio, sound_render();)
 	{
 		real_point3d position = { 0.0f, 0.0f, 0.0f };
 		real_vector3d forward = { 0.0f, 0.0f, 1.0f };
@@ -2194,7 +2195,8 @@ static void main_skip_private(
 static void main_saving_map_private(
 	void)
 {
-	game_state_save();
+	frame_count(_frame_count_checkpoints, 1)
+	frame_cost_scope(_frame_cost_checkpoint, game_state_save();)
 	hud_autosave(FALSE);
 	main_globals.save_map_completed = FALSE;
 	return;
@@ -3485,7 +3487,7 @@ static void main_game_render(
 
 	lock_global_random_seed();
 	collision_log_continue_period(TRUE);
-	sound_render();
+	frame_cost_scope(_frame_cost_audio, sound_render();)
 	force_single_screen = game_engine_force_single_screen();
 	last_local_player_index = NONE;
 
@@ -3589,7 +3591,12 @@ static boolean main_loop_iteration(void);
 static void main_loop_web_frame(
 	void)
 {
-	if (!main_loop_iteration())
+	boolean running;
+
+	frame_costs_begin();
+	running = main_loop_iteration();
+	frame_costs_end();
+	if (!running)
 	{
 		emscripten_cancel_main_loop();
 		error(_error_silent, "end of saved film");
@@ -3874,7 +3881,8 @@ static boolean main_loop_iteration(
 				{
 					profile_render_start();
 					render_interpolation_frame_begin();
-					main_game_render((double)main_globals.seconds_elapsed);
+					frame_scene_update(main_globals.main_menu_scenario_loaded);
+					frame_cost_scope(_frame_cost_draw_other, main_game_render((double)main_globals.seconds_elapsed);)
 					render_interpolation_frame_end();
 					profile_render_end();
 				}

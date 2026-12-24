@@ -7,6 +7,7 @@ Run-time resolution of the OpenGL entry points listed in gl.h.
 #include "platform.h"
 #define GL_FUNCTIONS_DEFINE
 #include "gl.h"
+#include "frame_costs.h"
 
 #include <SDL3/SDL.h>
 
@@ -47,6 +48,9 @@ has them (xgpu_capabilities, d3d8_gl.c) */
 	halo_##name = (__typeof__(halo_##name))SDL_GL_GetProcAddress(#name);
 	GL_OPTIONAL_FUNCTIONS(GL_LOAD_OPTIONAL_FUNCTION)
 #undef GL_LOAD_OPTIONAL_FUNCTION
+#endif
+#ifdef HALO_FRAME_COSTS
+	frame_costs_wrap_gl();
 #endif
 	return success;
 }

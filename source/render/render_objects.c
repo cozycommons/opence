@@ -112,6 +112,7 @@ symbols in this file:
 #include "tag_files/tag_files.h"
 #include "saved games/game_state.h"
 #include "rasterizer/rasterizer_console_vars.h"
+#include "frame_costs.h" /* port: port/linux/include/frame_costs.h */
 #include "shield_look.h" /* port: port/linux/game/shield_look.c */
 #include "model_detail.h" /* port: shared visible-model detail for the flashlight */
 #include "rasterizer/rasterizer_model_types.h"
@@ -658,6 +659,7 @@ static void find_rendered_objects(
 		object_mark_function);
 
 	object_marker_end();
+	frame_scene_objects(render_object_globals.rendered_object_indices, render_object_globals.rendered_object_count);
 
 	if (render_object_globals.rendered_object_count == MAXIMUM_RENDERED_OBJECTS &&
 		!reported_rendered_object_overflow)

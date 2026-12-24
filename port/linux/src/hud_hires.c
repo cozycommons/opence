@@ -32,6 +32,7 @@ zlib (port/third_party/zlib).
 #include "../game/android_ce_texture_cache.h"
 #endif
 #include "xgpu.h"
+#include "frame_costs.h"
 
 #include "zlib_prefixed.h"
 
@@ -431,9 +432,11 @@ unsigned char *hud_hires_upscale_pixels(const unsigned char *bgra, unsigned long
 static unsigned char *png_decode(const unsigned char *data, unsigned long size,
 	unsigned long *png_width, unsigned long *png_height)
 {
-	unsigned char *pixels = png_decode_rgba(data, size, 0, 8192, MAXIMUM_DECODED_SIZE, png_width, png_height);
+	unsigned char *pixels;
 	unsigned long width, height, decoded_bytes;
 
+	frame_cost_scope(_frame_cost_textures,
+		pixels = png_decode_rgba(data, size, 0, 8192, MAXIMUM_DECODED_SIZE, png_width, png_height);)
 	if (!pixels && png_decode_ihdr(data, size, &width, &height, NULL, &decoded_bytes) &&
 		width <= 8192 && height <= 8192 && decoded_bytes > MAXIMUM_DECODED_SIZE)
 		platform_log("png: %lux%lu is too large to decode (more than %lu MB)", width, height,
@@ -676,10 +679,13 @@ static unsigned int upscale_texture_make(const unsigned char *bgra, unsigned lon
 	 * sheet. Otherwise the scene can wait for the HUD until Present. */
 	glFlush();
 #endif
+	frame_cost_scope_enter(_frame_cost_textures)
 	pixels = kind == 4 ? upscale_pixels(bgra, width, height, 512) : hud_hires_upscale_pixels(bgra, width, height);
+	if (pixels)
+		upscale_outline(pixels, bgra, width, height, kind);
+	frame_cost_scope_exit()
 	if (!pixels)
 		return 0;
-	upscale_outline(pixels, bgra, width, height, kind);
 	return png_pixels_texture(pixels, width * 4, height * 4, levels);
 }
 

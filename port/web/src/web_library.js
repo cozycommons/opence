@@ -23,6 +23,7 @@ addToLibrary({
   // callback began (web_pre.js), in milliseconds; 0 without one. (Both run on
   // the game's thread.)
   web_js_frame_time: () => self.haloFrameTime || 0,
+  web_js_frame_late: () => self.haloFrameTime && self.haloFrameBegan >= self.haloFrameTime ? self.haloFrameBegan - self.haloFrameTime : -1,
   web_js_frame_work: () => self.haloFrameBegan ? performance.now() - self.haloFrameBegan : 0,
 
   // kind: 0 a status, 1 a notice, 2 an invite link of a game hosted for the
