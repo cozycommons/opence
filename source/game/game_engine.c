@@ -5272,6 +5272,14 @@ void game_engine_player_killed(
 	{
 		dead_player->quit_out_of_game = TRUE;
 	}
+#ifdef HALO_WEB
+	/* port: record the host's credit before the gametype changes teams */
+	{
+		extern void match_report_kill(long killer, long victim, boolean friendly);
+
+		match_report_kill(killing_player_index, dead_player_index, friendly_fire);
+	}
+#endif
 	dead_player->death_time = game_time_get();
 	if (game_engine->player_killed_player)
 	{

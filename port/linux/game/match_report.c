@@ -3,7 +3,7 @@ MATCH_REPORT.C
 
 The browser build tells its page when a multiplayer game starts and how it
 ended (web_library.js's web_js_post, kind 7, as JSON): the map, the gametype,
-the teams' scores and each player's score, kills, deaths and result, as this
+the teams' scores and each player's score, kills, deaths, result and stats, as this
 machine's own scoreboard has them; and a host's map it does not have. The
 other builds compile this to nothing.
 
@@ -14,18 +14,21 @@ Called from the main loop every frame (main.c).
 
 #ifdef HALO_WEB
 
-#include <xtl.h>
+#include "cseries_windows.h"
 
 #include "cache/cache_files.h"
 #include "memory/data.h"
 #include "networking/network_game_globals.h"
 #include "networking/network_game_manager.h"
 #include "networking/network_client_manager.h"
-#include "networking/network_server_manager.h"
+#include "networking/network_server_manager_internal.h"
 #include "game/game.h"
 #include "game/game_engine.h"
 #include "game/players.h"
 #include "main/main.h"
+#include "objects/damage.h"
+#include "tag_files/tag_files.h"
+#include "match_stats.h"
 
 #include "../src/server_json.h" /* port: port/linux/src/server_json.c */
 #include "../../web/src/web_shared.h" /* port: port/web/src/web_main.c */
@@ -102,6 +105,103 @@ static long match_report_score(
 	return match_report_score_is_time() ? score / TICKS_PER_SECOND : score;
 }
 
+typedef char match_slot_limit_assert[HALO_PORT_MAXIMUM_NETWORK_PLAYERS <= MATCH_SLOTS ? 1 : -1];
+
+void match_report_start(void)
+{
+	struct data_iterator iterator;
+	boolean late = network_game_distributed_client() && network_game_client_late_join_time > 0;
+
+	if (!game_engine_running())
+		return;
+	csmemset(&match_report, 0, sizeof(match_report));
+	match_stats_start(TICKS_PER_SECOND, late);
+	data_iterator_new(&iterator, player_data);
+	/* (even this machine's players were added on the host before it loaded) */
+	while (data_iterator_next(&iterator))
+		match_stats_join(iterator.datum_index, !late);
+}
+
+void match_report_statistics(long player_index, const struct game_statistics *statistics)
+{
+	match_stats_streak(player_index, statistics->kills[0], statistics->deaths,
+		statistics->kills_in_a_row, statistics->multiple_kills);
+}
+
+void match_report_kill(long killer, long victim, boolean friendly)
+{
+	extern const struct damage_data *match_report_damage;
+
+	if (match_report_damage && TEST_FLAG(match_report_damage->flags, _damage_no_statistics_bit))
+		return;
+	match_stats_kill(killer, victim, friendly,
+		match_report_damage ? tag_get_name(match_report_damage->definition_index) : NULL, game_time_get());
+	if (!network_game_distributed_client())
+	{
+		match_report_statistics(victim, &player_get(victim)->statistics);
+		if (killer != NONE && killer != victim)
+			match_report_statistics(killer, &player_get(killer)->statistics);
+	}
+}
+
+static long individual_score(long index)
+{
+	return game_engine && game_engine->get_player_score ?
+		game_engine->get_player_score(index, _get_score_individual) : 0;
+}
+
+static void match_report_observe(long now)
+{
+	struct match_score scores[MATCH_SLOTS];
+	boolean teams = game_engine_get_variant()->universal_variant.teams != 0;
+	struct data_iterator iterator;
+	struct player_datum *player;
+	int count = 0;
+
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		if (player->quit_out_of_game)
+			continue;
+		match_stats_life(iterator.datum_index, player->unit_index, now);
+		if (!teams)
+		{
+			scores[count].player = iterator.datum_index;
+			scores[count++].score = individual_score(iterator.datum_index);
+		}
+	}
+	if (teams)
+	{
+		for (count = 0; count < 2; count++)
+		{
+			scores[count].player = count;
+			scores[count].score = game_engine_get_team_score(count);
+		}
+	}
+	match_stats_scores(scores, count, now);
+}
+
+static void match_report_mode(struct server_json *json, short engine, const union multiplayer_statistics *mode)
+{
+	switch (engine)
+	{
+	case game_engine_ctf:
+		match_stats_ctf(json, mode->ctf_statistics.flag_grabs, mode->ctf_statistics.flag_returns,
+			mode->ctf_statistics.flag_scores);
+		break;
+	case game_engine_oddball:
+		match_stats_oddball(json, mode->oddball_statistics.time_with_the_ball,
+			mode->oddball_statistics.ball_carrier_kills, mode->oddball_statistics.kills_as_ball_carrier);
+		break;
+	case game_engine_king:
+		match_stats_king(json, mode->king_statistics.time_on_hill);
+		break;
+	case game_engine_race:
+		match_stats_race(json, mode->race_statistics.laps, mode->race_statistics.best_lap_time);
+		break;
+	}
+}
+
 static void match_report_post(
 	char const *event,
 	boolean scores)
@@ -113,7 +213,10 @@ static void match_report_post(
 	struct server_json json;
 	struct data_iterator iterator;
 	struct player_datum *player;
+	long players[MAXIMUM_REPORTED_PLAYERS];
 	short count = 0;
+	short row, winning_row = NONE;
+	long winner = NONE;
 
 	server_json_begin(&json);
 	server_json_object_begin(&json, NULL);
@@ -134,35 +237,50 @@ static void match_report_post(
 			server_json_integer(&json, NULL, match_report_score(game_engine_get_team_score(1)));
 			server_json_array_end(&json);
 		}
-		server_json_array_begin(&json, "players");
 		data_iterator_new(&iterator, player_data);
 		while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL &&
 			count < MAXIMUM_REPORTED_PLAYERS)
 		{
+			if (!player->quit_out_of_game)
+				players[count++] = iterator.datum_index;
+		}
+		server_json_array_begin(&json, "players");
+		for (row = 0; row < count; row++)
+		{
 			char name[NUMBEROF(player->name) + 1];
-			long won = game_engine_did_player_win(iterator.datum_index);
+			long won = game_engine_did_player_win(players[row]);
 			short index;
+			const struct game_statistics *statistics;
 
-			if (player->quit_out_of_game)
-				continue;
+			player = player_get(players[row]);
+			if (won != NONE && won)
+			{
+				winner = teams ? player->team_index : players[row];
+				winning_row = row;
+			}
+			statistics = &player->statistics;
 			for (index = 0; index < (short)NUMBEROF(player->name) && player->name[index]; index++)
 				name[index] = player->name[index] >= 32 && player->name[index] < 127 ? (char)player->name[index] : '?';
 			name[index] = 0;
 			server_json_object_begin(&json, NULL);
 			server_json_string(&json, "name", name);
 			server_json_integer(&json, "team", teams ? (long long)player->team_index : -1);
-			server_json_integer(&json, "score", game_engine && game_engine->get_player_score ?
-				match_report_score(game_engine->get_player_score(iterator.datum_index, _get_score_individual)) : 0);
-			server_json_integer(&json, "kills", player->statistics.kills[0]);
-			server_json_integer(&json, "deaths", player->statistics.deaths);
-			server_json_integer(&json, "assists", player->statistics.assists[0]);
+			server_json_integer(&json, "score", match_report_score(individual_score(players[row])));
+			server_json_integer(&json, "kills", statistics->kills[0]);
+			server_json_integer(&json, "deaths", statistics->deaths);
+			server_json_integer(&json, "assists", statistics->assists[0]);
 			server_json_string(&json, "result", won == NONE ? "tied" : won ? "won" : "lost");
 			server_json_boolean(&json, "bot", bots_machine_is_bot(player->network_player_data.machine_index));
 			server_json_integer(&json, "local", player->local_player_index);
+			server_json_object_begin(&json, "stats");
+			match_stats_player(&json, players, count, row, statistics->kills[0], statistics->deaths,
+				statistics->suicides, statistics->friendly_fire_kills, teams);
+			match_report_mode(&json, engine, &statistics->multiplayer_statistics);
 			server_json_object_end(&json);
-			count++;
+			server_json_object_end(&json);
 		}
 		server_json_array_end(&json);
+		match_stats_lead(&json, teams, match_report.cut_short, winner, winning_row);
 	}
 	server_json_object_end(&json);
 	if (!json.failed)
@@ -252,12 +370,13 @@ void match_report_update(
 	if (!game_in_progress() || !game_engine_running())
 		return;
 	now = game_time_get();
-	/* (the next game's clock starts over) */
 	if (now < match_report.last_time)
-		csmemset(&match_report, 0, sizeof(match_report));
-	match_report.last_time = now;
+		match_report_start();
 	if (game_engine_can_score())
 	{
+		if (!match_report.playing || now != match_report.last_time)
+			match_report_observe(now);
+		match_report.last_time = now;
 		if (!match_report.playing)
 		{
 			match_report.playing = TRUE;
@@ -270,11 +389,14 @@ void match_report_update(
 		return;
 	if (!match_report.over)
 	{
+		match_report_observe(match_report.last_time);
 		match_report.over = TRUE;
 		match_report.over_time = now;
 	}
 	if (now - match_report.over_time >= SCORES_SETTLE_TICKS || game_engine_showing_postgame())
 	{
+		/* (include scores received while settling without counting any postgame time) */
+		match_report_observe(match_report.last_time);
 		match_report.told = TRUE;
 		match_report_post("ended", TRUE);
 	}

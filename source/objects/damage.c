@@ -149,6 +149,10 @@ boolean network_game_distributed_client(void);
 boolean network_damage_deals(struct damage_data const *damage, long object_index, short node_index,
 	short region_index, short material_index, real_vector3d const *object_normal, boolean authorized);
 boolean network_damage_replaying_kill(void);
+#ifdef HALO_WEB
+/* port: the blow whose killer game_engine_player_killed resolves */
+const struct damage_data *match_report_damage;
+#endif
 void network_damage_player_effect(long player_index, struct damage_data const *damage, real total_damage);
 void network_damage_aftermath(long object_index, struct damage_data const *damage, unsigned long being_damaged_flags,
 	real shield_damage, real body_damage, real body_damage_multiplier, short body_part, short node_index,
@@ -1047,6 +1051,11 @@ static void object_damage_aftermath(
 	struct damage_effect_definition *damage_effect =
 		damage_effect_definition_get(damage->definition_index);
 
+#ifdef HALO_WEB
+	/* port: restore the outer blow after nested damage */
+	const struct damage_data *previous_damage = match_report_damage;
+#endif
+
 	/* port: (a client's replay of the host's nonlethal damage too) */
 	damage_data_validate_owner(damage);
 
@@ -1117,6 +1126,10 @@ static void object_damage_aftermath(
 		}
 	}
 
+#ifdef HALO_WEB
+	/* port: keep the tag until the host's kill credit is known */
+	match_report_damage = damage;
+#endif
 	if (game_engine_can_score() &&
 		!TEST_FLAG(damage->flags, _damage_no_statistics_bit))
 	{
@@ -1164,6 +1177,10 @@ static void object_damage_aftermath(
 			server_team_switch_damage(player_index, object_index, FALSE);
 		}
 	}
+#ifdef HALO_WEB
+	/* port: a later death need not have a damage tag */
+	match_report_damage = previous_damage;
+#endif
 
 	if (TEST_FLAG(_object_mask_unit, object->object.type))
 	{

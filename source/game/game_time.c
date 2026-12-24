@@ -396,6 +396,15 @@ void game_time_start(
 	game_time_globals->active = TRUE;
 
 	connection = game_connection();
+#ifdef HALO_WEB
+	/* port: the client clears its late join time just after starting the clock */
+	if (!game_time_menu_scene())
+	{
+		extern void match_report_start(void);
+
+		match_report_start();
+	}
+#endif
 
 	switch (connection)
 	{

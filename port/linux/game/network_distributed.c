@@ -6450,7 +6450,18 @@ void network_distributed_handle_message(
 			struct player_datum *player = distributed_player(players[index].player_index);
 
 			if (player)
+			{
 				player->statistics = players[index].statistics;
+#ifdef HALO_WEB
+				/* (replaying the damage can change the client's copy again) */
+				{
+					extern void match_report_statistics(long player_index, const struct game_statistics *statistics);
+
+					match_report_statistics(DATUM_INDEX_NEW(players[index].player_index, player->identifier),
+						&player->statistics);
+				}
+#endif
+			}
 		}
 		break;
 	}
