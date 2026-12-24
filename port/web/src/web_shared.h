@@ -46,7 +46,14 @@ enum
 	_web_touch_target_weapon = 52,
 	_web_touch_stronger_assist = 53,
 	_web_touch_zoom_levels = 54,
-	WEB_SHARED_WORDS = 55,
+	/* the game's, for the page's frame statistics: the size of the ring that
+	follows (0 in an older halo.wasm), then two words a frame, at the count of
+	frames shown modulo the size: the browser's time of the frame and the time
+	the game took over it, both in microseconds (the first wraps) */
+	_web_frame_ring_size = 55,
+	_web_frame_ring = 56,
+	WEB_FRAME_RING = 256,
+	WEB_SHARED_WORDS = _web_frame_ring + WEB_FRAME_RING * 2,
 };
 
 #define WEB_TOUCH_INPUTS 17

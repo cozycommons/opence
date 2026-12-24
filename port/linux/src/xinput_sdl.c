@@ -1774,10 +1774,18 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 	SDL events once per frame/ms avoids 4x-16x redundant Emscripten gamepad
 	sampling and event-loop overhead in 2P-4P couch split-screen. */
 	now_ms = SDL_GetTicks();
+#ifdef HALO_WEB
+	/* (each look at a controller waits twice for the page's thread) */
+	if (port == 0)
+#else
 	if (port == 0 || now_ms != last_input_pump_ms)
+#endif
 	{
 		last_input_pump_ms = now_ms;
 		virtual_gamepads_update();
+#ifdef HALO_WEB
+		SDL_UpdateJoysticks();
+#endif
 		platform_pump_events();
 	}
 	split_players = pc_menu_split_players() != 0;
@@ -1985,7 +1993,12 @@ DWORD WINAPI XInputSetState(HANDLE device, PXINPUT_FEEDBACK feedback)
 	{
 		/* the game refreshes the motors every frame; rumble a little longer
 		than that so they do not stutter */
+#ifdef HALO_WEB
+		/* (refreshed every 1500 ms above) */
+		SDL_RumbleGamepad(pad, left, right, 2000);
+#else
 		SDL_RumbleGamepad(pad, left, right, 100);
+#endif
 	}
 	return ERROR_SUCCESS;
 }

@@ -2633,6 +2633,19 @@ static void main_update_time_unthrottled(
 			(double)frequency.QuadPart);
 	}
 	previous_counter = counter;
+#ifdef HALO_WEB
+	{
+		/* port: the time between the browser's frames, not between the calls
+		that draw them, which start late by whatever else the thread did */
+		extern double web_js_frame_time(void);
+		static double previous_frame;
+		double frame = web_js_frame_time();
+
+		if (previous_frame > 0.0 && frame > previous_frame)
+			seconds_elapsed = (real)((frame - previous_frame) / 1000.0);
+		previous_frame = frame;
+	}
+#endif
 
 	if (main_globals.movie)
 	{

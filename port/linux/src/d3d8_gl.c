@@ -783,6 +783,12 @@ struct program_entry
 	BOOL shadow_draw_prepared;
 #endif
 	GLuint program;
+#ifdef HALO_WEB
+	/* the program while it links (web_link_finish), and device.frame when
+	that was last asked about */
+	GLuint linking;
+	unsigned long link_frame;
+#endif
 	GLint constants;
 	GLint viewport_scale;
 	GLint viewport_offset;
@@ -1787,6 +1793,7 @@ static GLint prepare_draw_target;
 static void finish_shadow_programs(void);
 #elif defined(HALO_WEB)
 static void web_finish_prepared_programs(void);
+static unsigned long web_link_map_frame;
 #endif
 
 int render_prepare_texture(void const *header)
@@ -1904,6 +1911,7 @@ void render_prepare_map(char const *name)
 #elif defined(HALO_WEB)
 	if (device.gl_ready)
 	{
+		web_link_map_frame = device.frame;
 		shader_prepare_begin(name, NULL, NULL);
 		if (config_boolean("display.shader_prepare")) xgpu_texture_names_prepare();
 	}
@@ -5017,10 +5025,92 @@ static struct program_entry **program_hash_bucket(unsigned long long vertex_hash
 	return &program_hash_buckets[bucket % PROGRAM_BUCKETS];
 }
 
+static void program_list_by_hash(struct program_entry *entry, unsigned long long vertex_hash, unsigned long long fragment_hash)
+{
+	struct program_entry **hash_bucket = program_hash_bucket(vertex_hash, fragment_hash);
+
+	if (!vertex_hash || !fragment_hash || entry->vertex_hash)
+		return;
+	entry->vertex_hash = vertex_hash;
+	entry->fragment_hash = fragment_hash;
+	entry->next_by_hash = *hash_bucket;
+	*hash_bucket = entry;
+}
+
 static void program_initialize(struct program_entry *entry, BOOL plasma_model, BOOL modern_shadow);
 
 #ifdef HALO_WEB
 static void web_queue_prepared_program(struct program_entry *entry, GLuint program, BOOL plasma_model, BOOL modern_shadow);
+
+/* A program linked when first drawn holds the game up for 5 to 40 ms in a
+browser: a dropped frame at each new weapon, effect and hit. A draw that only
+adds to the picture (web_link_can_wait) goes without for the frames its program
+takes to link instead, and says so here; any other draw waits as before. */
+static BOOL web_link_skipped;
+/* device.frame when the map was loaded */
+static unsigned long web_link_map_frame;
+
+static BOOL web_link_can_wait(void)
+{
+	static int parallel = -1;
+	struct render_target_entry *color;
+
+	if (parallel < 0)
+	{
+		parallel = emscripten_webgl_enable_extension(
+			emscripten_webgl_get_current_context(), "KHR_parallel_shader_compile") ? 1 : 0;
+	}
+	if (!parallel || material_preparing || device.frame - web_link_map_frame < 60)
+		return FALSE;
+	/* (what later passes blend with waits: a mask drawn into the picture's
+	alpha, and the environment's own textures over its lightmaps) */
+	if ((gl_state.color_mask & 8) && (gl_state.color_mask == 8 ||
+		(gl_state.depth_test && gl_state.depth_function == GL_EQUAL)))
+	{
+		return FALSE;
+	}
+	/* (what a pass draws into a texture may be drawn once and kept, and
+	later draws rely on the depth and stencil others leave) */
+	color = render_target_get(device.render_target);
+	return color && color->screen_buffer && gl_state.blend && !gl_state.depth_mask &&
+		(!gl_state.stencil_test || !gl_state.stencil_write_mask) && !device.visibility_test_active;
+}
+
+static struct program_entry *web_link_finish(struct program_entry *entry, BOOL plasma_model, BOOL modern_shadow)
+{
+	GLint status = 0;
+
+	if (web_link_can_wait())
+	{
+		GLint ready = 0;
+
+		if (entry->link_frame != device.frame)
+		{
+			entry->link_frame = device.frame;
+			glGetProgramiv(entry->linking, 0x91B1 /* GL_COMPLETION_STATUS_KHR */, &ready);
+		}
+		if (!ready)
+		{
+			web_link_skipped = TRUE;
+			return NULL;
+		}
+	}
+	glGetProgramiv(entry->linking, GL_LINK_STATUS, &status);
+	if (!status)
+	{
+		char log[4096];
+
+		glGetProgramInfoLog(entry->linking, sizeof(log), NULL, log);
+		platform_log("cannot link the shader program: %s", log);
+		glDeleteProgram(entry->linking);
+		entry->linking = 0;
+		return NULL;
+	}
+	entry->program = entry->linking;
+	entry->linking = 0;
+	program_initialize(entry, plasma_model, modern_shadow);
+	return entry;
+}
 #endif
 
 static struct program_entry *program_get(GLuint vertex_shader, GLuint fragment_shader, BOOL plasma_model, BOOL modern_shadow,
@@ -5052,6 +5142,10 @@ static struct program_entry *program_get(GLuint vertex_shader, GLuint fragment_s
 		{
 			if (entry->same)
 				entry = entry->same;
+#ifdef HALO_WEB
+			if (entry->linking && !web_link_finish(entry, plasma_model, modern_shadow))
+				return NULL;
+#endif
 			if (!entry->program)
 				return NULL;
 			last = entry;
@@ -5085,6 +5179,13 @@ static struct program_entry *program_get(GLuint vertex_shader, GLuint fragment_s
 
 		for (other = *hash_bucket; other; other = other->next_by_hash)
 		{
+#ifdef HALO_WEB
+			if (other->vertex_hash == vertex_hash && other->fragment_hash == fragment_hash && other->linking)
+			{
+				entry->same = other;
+				return web_link_finish(other, plasma_model, modern_shadow);
+			}
+#endif
 			if (other->vertex_hash == vertex_hash && other->fragment_hash == fragment_hash && other->program)
 			{
 				entry->same = other;
@@ -5146,9 +5247,20 @@ static struct program_entry *program_get(GLuint vertex_shader, GLuint fragment_s
 				web_queue_prepared_program(entry, prog, plasma_model, modern_shadow);
 				return entry;
 			}
-			entry->program = xgpu_link_program(vs, fs, "shader");
-			if (!entry->program)
+			entry->linking = glCreateProgram();
+			glAttachShader(entry->linking, vs);
+			glAttachShader(entry->linking, fs);
+			glLinkProgram(entry->linking);
+			entry->link_frame = device.frame;
+			/* (listed now, so that the same GLSL under other names waits
+			for this link too) */
+			program_list_by_hash(entry, vertex_hash, fragment_hash);
+			if (!web_link_finish(entry, plasma_model, modern_shadow))
 				return NULL;
+			last = entry;
+			last_vertex_shader = vertex_shader;
+			last_fragment_shader = fragment_shader;
+			return entry;
 		}
 #else
 		GLuint vs = shader_start_compile(vertex_shader);
@@ -5248,14 +5360,7 @@ static void program_initialize(struct program_entry *entry, BOOL plasma_model, B
 		snprintf(name, sizeof(name), "tex%d", stage);
 		glUniform1i(glGetUniformLocation(entry->program, name), stage);
 	}
-	if (vertex_hash && fragment_hash)
-	{
-		struct program_entry **hash_bucket = program_hash_bucket(vertex_hash, fragment_hash);
-		entry->vertex_hash = vertex_hash;
-		entry->fragment_hash = fragment_hash;
-		entry->next_by_hash = *hash_bucket;
-		*hash_bucket = entry;
-	}
+	program_list_by_hash(entry, vertex_hash, fragment_hash);
 }
 
 #ifdef HALO_WEB
@@ -5526,6 +5631,10 @@ try_shadow_program:
 		key->per_pixel_lighting = (unsigned char)program->lighting.lights;
 		key->plasma_model = (unsigned char)plasma_model;
 		entry = program_get(vertex_shader_get(program, immediate, TRUE, plasma_model), fragment_shader_get(key), plasma_model, key->modern_shadow != 0, NULL);
+#ifdef HALO_WEB
+		if (!entry && web_link_skipped)
+			return NULL;
+#endif
 		if (!entry)
 		{
 			/* Keep each variant's fallback independent of the other. */
@@ -6759,6 +6868,9 @@ static struct program_entry *prepare_draw(BOOL immediate)
 		prepare_shadow_models(program, key);
 		if (!(material_preparing & MATERIAL_PREPARE_STOCK)) return NULL;
 	}
+#endif
+#ifdef HALO_WEB
+	web_link_skipped = FALSE;
 #endif
 	entry = draw_program_get(program, immediate, &key, plasma_mask);
 #ifndef HALO_GLES
@@ -10219,6 +10331,13 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 #endif
 	}
 	device.frame++;
+#ifdef HALO_WEB
+	/* a loading screen's own frames are no part of the map's first ones */
+	if (map_loading_active()) web_link_map_frame = device.frame;
+#endif
+#ifdef HALO_WEB
+	shader_prepare_frame();
+#endif
 	stats.presents++;
 	if (debug_settings.statistics)
 	{

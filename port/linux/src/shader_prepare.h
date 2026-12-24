@@ -11,6 +11,8 @@ void shader_prepare_end(void);
 int shader_prepare_needs_pair(shader_prepare_hash vertex, shader_prepare_hash fragment);
 void shader_prepare_record(unsigned int vertex, unsigned int fragment,
     shader_prepare_hash vertex_hash, shader_prepare_hash fragment_hash);
+/* once a frame, in a browser: keeps the recipes on disk up to date */
+void shader_prepare_frame(void);
 unsigned int shader_prepare_take(shader_prepare_hash vertex, shader_prepare_hash fragment);
 
 #endif

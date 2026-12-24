@@ -91,25 +91,92 @@ static void prepare_clear(void)
     prepare.count = prepare.bytes = 0;
 }
 
+/* Written beside the file it replaces, so that a write cut short leaves the
+ * recipes of the time before. */
+static int prepare_write(char const *path, uint64_t map, unsigned count)
+{
+    FILE *file;
+    struct prepare_header header;
+    char part[520];
+    unsigned i;
+    int good;
+    header.magic = PREPARE_MAGIC; header.count = count; header.map = map;
+    snprintf(part, sizeof(part), "%s.part", path);
+    if ((file = fopen(part, "wb")) == NULL) return 0;
+    good = fwrite(&header, sizeof(header), 1, file) == 1;
+    for (i = 0; good && i < count; i++) {
+        struct prepare_entry *entry = &prepare.entries[i];
+        good = fwrite(&entry->pair, sizeof(entry->pair), 1, file) == 1 &&
+            fwrite(entry->vertex, entry->pair.vertex_bytes, 1, file) == 1 &&
+            fwrite(entry->fragment, entry->pair.fragment_bytes, 1, file) == 1;
+    }
+    if (fclose(file)) good = 0;
+    if (good && !rename(part, path)) return 1;
+    remove(part);
+    return 0;
+}
+
+#ifdef HALO_WEB
+/* A closed tab ends the game with no map unloaded and no exit: the recipes are
+ * written while it plays, once no new one has come for a while, by a thread,
+ * as the browser's storage can take longer than a frame. The entries it reads
+ * do not change until prepare_clear, which waits for it. */
+#define PREPARE_SAVE_FRAMES 300
+static struct {
+    SDL_Thread *thread;
+    SDL_AtomicInt done;
+    unsigned saved, seen, quiet, count;
+    int good;
+} prepare_saver;
+
+static int SDLCALL prepare_save_thread(void *data)
+{
+    (void)data;
+    prepare_saver.good = prepare_write(prepare.path, prepare.map, prepare_saver.count);
+    if (!prepare_saver.good)
+        platform_log("shader preparation: could not save all recipes");
+    SDL_SetAtomicInt(&prepare_saver.done, 1);
+    return 0;
+}
+
+static void prepare_save_wait(void)
+{
+    if (!prepare_saver.thread) return;
+    SDL_WaitThread(prepare_saver.thread, NULL);
+    prepare_saver.thread = NULL;
+    if (prepare_saver.good) prepare_saver.saved = prepare_saver.count;
+}
+
+void shader_prepare_frame(void)
+{
+    if (prepare_saver.thread) {
+        if (!SDL_GetAtomicInt(&prepare_saver.done)) return;
+        prepare_save_wait();
+    }
+    if (!prepare.active || prepare.count == prepare_saver.saved) return;
+    if (prepare.count != prepare_saver.seen) {
+        prepare_saver.seen = prepare.count;
+        prepare_saver.quiet = 0;
+        return;
+    }
+    if (++prepare_saver.quiet < PREPARE_SAVE_FRAMES) return;
+    prepare_saver.quiet = 0;
+    prepare_saver.count = prepare.count;
+    SDL_SetAtomicInt(&prepare_saver.done, 0);
+    prepare_saver.thread = SDL_CreateThread(prepare_save_thread, "shader recipes", NULL);
+}
+#endif
+
 /* SDL's quit/exit-after paths can exit without unloading the map. Save only
  * CPU data at exit: a context need not still be current on that thread. */
 static void prepare_save(void)
 {
-    FILE *file;
-    struct prepare_header header;
-    unsigned i;
-    header.magic = PREPARE_MAGIC; header.count = prepare.count; header.map = prepare.map;
-    if (prepare.active && header.count && (file = fopen(prepare.path, "wb")) != NULL) {
-        int good = fwrite(&header, sizeof(header), 1, file) == 1;
-        for (i = 0; good && i < prepare.count; i++) {
-            struct prepare_entry *entry = &prepare.entries[i];
-            good = fwrite(&entry->pair, sizeof(entry->pair), 1, file) == 1 &&
-                fwrite(entry->vertex, entry->pair.vertex_bytes, 1, file) == 1 &&
-                fwrite(entry->fragment, entry->pair.fragment_bytes, 1, file) == 1;
-        }
-        if (fclose(file)) good = 0;
-        if (!good) platform_log("shader preparation: could not save all recipes");
-    }
+#ifdef HALO_WEB
+    prepare_save_wait();
+    if (prepare.count == prepare_saver.saved) return;
+#endif
+    if (prepare.active && prepare.count && !prepare_write(prepare.path, prepare.map, prepare.count))
+        platform_log("shader preparation: could not save all recipes");
 }
 
 void shader_prepare_end(void)
@@ -214,6 +281,11 @@ void shader_prepare_begin(char const *map, shader_prepare_load_fn load, shader_p
             glDeleteProgram(entry->program);
             entry->program = 0;
         }
+#ifdef HALO_WEB
+        /* (Emscripten forgets a shader's name when it is deleted, attached or
+         * not: those linked are deleted once detached, below) */
+        if (entry->linked && entry->program) continue;
+#endif
         if (vertex) glDeleteShader(vertex);
         if (fragment) glDeleteShader(fragment);
     }
@@ -235,8 +307,14 @@ void shader_prepare_begin(char const *map, shader_prepare_load_fn load, shader_p
         /* These temporary compiler objects must not acquire the transferred
          * program's context lifetime. They were marked for deletion above. */
 #ifdef HALO_WEB
-        if (entry->vertex_shader) glDetachShader(entry->program, entry->vertex_shader);
-        if (entry->fragment_shader) glDetachShader(entry->program, entry->fragment_shader);
+        if (entry->vertex_shader) {
+            glDetachShader(entry->program, entry->vertex_shader);
+            glDeleteShader(entry->vertex_shader);
+        }
+        if (entry->fragment_shader) {
+            glDetachShader(entry->program, entry->fragment_shader);
+            glDeleteShader(entry->fragment_shader);
+        }
 #else
         if (entry->vertex_shader) prepare.detach(entry->program, entry->vertex_shader);
         if (entry->fragment_shader) prepare.detach(entry->program, entry->fragment_shader);
@@ -248,6 +326,9 @@ void shader_prepare_begin(char const *map, shader_prepare_load_fn load, shader_p
     /* The loading effect draws too. It must not take an unverified
        program or append a recipe while we are iterating over the list. */
     prepare.active = 1;
+#ifdef HALO_WEB
+    prepare_saver.saved = prepare_saver.seen = prepare.count;
+#endif
     platform_log("shader preparation: %u recipes, %u cached, %u linked in %.1f ms",
         prepare.count, loaded, linked, (SDL_GetTicksNS() - started) / 1e6);
 }

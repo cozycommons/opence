@@ -29,16 +29,26 @@ void web_js_post(int kind, const char *text);
 
 /* ---------- what the page reads and writes (web_shared.h) */
 
-volatile int32_t web_shared[WEB_SHARED_WORDS];
+volatile int32_t web_shared[WEB_SHARED_WORDS] = { [_web_frame_ring_size] = WEB_FRAME_RING };
 
 EMSCRIPTEN_KEEPALIVE volatile int32_t *web_state(void)
 {
 	return web_shared;
 }
 
+/* web_library.js: the browser's time of the frame being drawn, and the time
+since its callback began, in milliseconds (0 outside one) */
+double web_js_frame_time(void);
+double web_js_frame_work(void);
+
 void web_frame_shown(void)
 {
-	__atomic_add_fetch(&web_shared[_web_frames_shown], 1, __ATOMIC_RELAXED);
+	uint32_t frame = (uint32_t)__atomic_load_n(&web_shared[_web_frames_shown], __ATOMIC_RELAXED);
+	uint32_t slot = _web_frame_ring + frame % WEB_FRAME_RING * 2;
+
+	__atomic_store_n(&web_shared[slot], (int32_t)(uint32_t)(uint64_t)(web_js_frame_time() * 1000.0), __ATOMIC_RELAXED);
+	__atomic_store_n(&web_shared[slot + 1], (int32_t)(web_js_frame_work() * 1000.0), __ATOMIC_RELAXED);
+	__atomic_store_n(&web_shared[_web_frames_shown], (int32_t)(frame + 1), __ATOMIC_RELEASE);
 }
 
 /* ---------- start */

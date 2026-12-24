@@ -264,6 +264,11 @@ BOOL platform_sdl_initialize(void)
 	}
 #endif
 	SDL_SetHint(SDL_HINT_APP_NAME, "Halo");
+#ifdef HALO_WEB
+	/* each look at a controller waits for the page's thread: once a frame
+	(XInputGetState), not at every pump */
+	SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "0");
+#endif
 #ifdef HALO_WINDOWS
 	/* the chat draws the composition; Windows still draws the candidates */
 	SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, "composition");
@@ -1288,6 +1293,11 @@ static int platform_swap_interval_applied = -1;
 
 static void platform_swap_interval(int interval)
 {
+#ifdef HALO_WEB
+	/* always the browser's own frames: SDL's other choice there is a timer,
+	which drifts from them */
+	interval = 1;
+#endif
 	if (platform_swap_interval_applied == interval)
 		return;
 	SDL_GL_SetSwapInterval(interval);
@@ -1525,6 +1535,12 @@ static Uint64 frame_interval_ns(void)
 	}
 	if (vsync || maximum < 0)
 		return 0;
+#ifdef HALO_WEB
+	/* (the browser's frames already come at the display's rate, which SDL
+	cannot tell there) */
+	if (!maximum)
+		return 0;
+#endif
 	rate = (float)maximum;
 	if (!maximum)
 	{

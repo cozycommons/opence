@@ -11,4 +11,20 @@ if (typeof WorkerGlobalScope != 'undefined' && self instanceof WorkerGlobalScope
     var reason = event.reason;
     console.error('halo worker: ' + ((reason && reason.stack) ? reason.stack : String(reason)));
   });
+  // the browser's time of the frame being drawn, and when its callback began
+  // (web_library.js's web_js_frame_time and web_js_frame_work)
+  var browserFrame = self.requestAnimationFrame;
+  if (browserFrame) self.requestAnimationFrame = (callback) => browserFrame.call(self, (time) => {
+    self.haloFrameTime = time;
+    self.haloFrameBegan = performance.now();
+    callback(time);
+  });
+  // a laptop with two GPUs draws the game with the faster one
+  if (self.OffscreenCanvas) {
+    var getContext = OffscreenCanvas.prototype.getContext;
+    OffscreenCanvas.prototype.getContext = function (type, attributes) {
+      if (type == 'webgl2') attributes = Object.assign({}, attributes, { powerPreference: 'high-performance' });
+      return getContext.call(this, type, attributes);
+    };
+  }
 }
