@@ -9,7 +9,7 @@
 #include "../src/port_config.h"
 #include <stdlib.h>
 
-#ifndef HALO_GLES
+#if !defined(HALO_GLES) || defined(HALO_WEB)
 #define TEXTURE_PREPARE_LIMIT 8192
 struct texture_candidate {
     struct bitmap_data *bitmap;
@@ -50,7 +50,7 @@ static int texture_prepare_order(void const *left,void const *right)
 
 void texture_prepare_map(void)
 {
-#ifndef HALO_GLES
+#if !defined(HALO_GLES) || defined(HALO_WEB)
     struct texture_candidate *candidates;
     struct tag_iterator iterator;
     long index,megabytes=config_integer("display.texture_prepare_mb");
@@ -58,8 +58,13 @@ void texture_prepare_map(void)
     unsigned long budget,spent=0;
     if (megabytes<=0 || mcc_cache_tags_loaded() || config_server_mode_enabled() ||
         config_boolean("debug.null_renderer")) return;
+#ifdef HALO_WEB
+    /* Fit comfortably inside the 56 MiB WebGL texture cache. */
+    if (megabytes>36) megabytes=36;
+#else
     /* At most half the established 256 MiB guest texture cache. */
     if (megabytes>128) megabytes=128;
+#endif
     budget=(unsigned long)megabytes*1024*1024;
     candidates=malloc(TEXTURE_PREPARE_LIMIT*sizeof(*candidates));
     if (!candidates) return;

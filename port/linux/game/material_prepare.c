@@ -23,7 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef HALO_GLES
+#if !defined(HALO_GLES) || defined(HALO_WEB)
 #define MATERIAL_PREPARE_LIMIT 512
 #define MATERIAL_BITMAP_LIMIT 4096
 #define MATERIAL_DRAW_LIMIT 8192
@@ -101,7 +101,7 @@ typedef char material_packet_size[sizeof(struct transparent_geometry_group)==0xA
 
 int material_prepare_skip_shader(struct shader const *shader)
 {
-#ifndef HALO_GLES
+#if !defined(HALO_GLES) || defined(HALO_WEB)
     /* Extra layers can reference water, glass or effects requiring actual
      * geometry/render targets. They retain their observed-recipe path. */
     return preparing && (!shader || (shader->base.type!=5 && shader->base.type!=6));
@@ -113,7 +113,7 @@ int material_prepare_skip_shader(struct shader const *shader)
 
 int material_prepare_bitmap(struct bitmap_data *bitmap, void **header)
 {
-#ifndef HALO_GLES
+#if !defined(HALO_GLES) || defined(HALO_WEB)
     unsigned index;
     if (!preparing) return 0;
     *header=NULL;
@@ -136,7 +136,7 @@ int material_prepare_bitmap(struct bitmap_data *bitmap, void **header)
 
 int material_prepare_draw(void)
 {
-#ifndef HALO_GLES
+#if !defined(HALO_GLES) || defined(HALO_WEB)
     if (preparing) {
         if (prepared_draws<MATERIAL_DRAW_LIMIT) {
             prepared_draws++;
@@ -150,7 +150,7 @@ int material_prepare_draw(void)
 
 void material_prepare_map(void)
 {
-#ifndef HALO_GLES
+#if !defined(HALO_GLES) || defined(HALO_WEB)
     struct rasterizer_window_begin_parameters saved_window;
     struct rasterizer_frame_statistics_globals saved_statistics;
     struct rasterizer_model_begin_parameters parameters;

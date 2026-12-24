@@ -108,8 +108,10 @@ void watch_hash_protect(struct watch_hash *watch, uint32_t first, uint32_t last)
 (host_watch_hash.h) */
 static int stable_for_now(const struct watch_hash *watch, uint32_t page)
 {
+	/* Stagger rehash cadence per page so stable texture pages do not all
+	   rehash on the exact same frame (~2.4 Hz spike on WebGL). */
 	return watch->unchanged && watch->unchanged[page] >= WATCH_HASH_STABLE_CHECKS &&
-		watch->frame - watch->hashed_frame[page] < WATCH_HASH_STABLE_FRAMES;
+		watch->frame - watch->hashed_frame[page] < (uint32_t)(WATCH_HASH_STABLE_FRAMES + (page & 63u));
 }
 
 uint32_t watch_hash_generation(struct watch_hash *watch, uint32_t first, uint32_t last)

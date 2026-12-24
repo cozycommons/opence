@@ -192,7 +192,10 @@ def generate_web_build(n: Writer, sln: Any) -> None:
     )
     n.build(outputs=sdl_stamp, implicit_outputs=[sdl_license], rule="web_sdl3", implicit=[SDL_PORT, BUILD_SUPPORT])
 
-    abi = " ".join(WEB_ABI_FLAGS + configuration_defines(sln))
+    abi_flags = list(WEB_ABI_FLAGS)
+    if release:
+        abi_flags = [f for f in abi_flags if f != "-g2"]
+    abi = " ".join(abi_flags + configuration_defines(sln))
     code = " ".join(WEB_CODE_FLAGS)
     implicit_headers = [*xdk_headers(), prefix_header, semantics_header, platform_semantics_header, sdl_stamp]
     objects: List[Path] = []
@@ -269,7 +272,7 @@ def generate_web_build(n: Writer, sln: Any) -> None:
     halo_data = site_dir / "halo.data"
     timer = talking_timer_pack.build(n, "web", build_dir)
     link_flags = [
-        "-O2", "-g2", "-pthread", sdl_flag,
+        "-O2", *([] if release else ["-g2"]), "-pthread", sdl_flag,
         # a call that does not match its callee's type is an error, not a
         # trap when it runs
         "-Wl,--fatal-warnings",
@@ -309,8 +312,9 @@ def generate_web_build(n: Writer, sln: Any) -> None:
         # not on the module, since Emscripten 4)
         "-sEXPORTED_FUNCTIONS=" + ",".join(PAGE_EXPORTS),
         f"-sASSERTIONS={0 if release else 1}",
-        # function names in stack traces (the name section only)
-        "--profiling-funcs",
+        # Keep function names only in non-release builds; stripping them shrinks
+        # production halo.wasm by several MiB for faster first-time downloads.
+        *([] if release else ["--profiling-funcs"]),
         f"--js-library {library_js}",
         f"--js-library {mcc_library_js}",
         f"--pre-js {pre_js}",

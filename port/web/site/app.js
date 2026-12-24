@@ -1027,5 +1027,6 @@ document.addEventListener('visibilitychange', async () => {
     onPlay: joinServer,
   });
   if (/^[0-9a-f]{32}$/.test(params.get('room') || '')) await joinRoom(params.get('room'));
-  if (params.has('play')) play();
+  window.__COZY_APP__ = { refreshData, play, isStarted: () => gameStarted };
+  if (params.has('play') && !window.__COZY_DEFER_AUTOPLAY__) play();
 })();

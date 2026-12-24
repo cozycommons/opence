@@ -1713,6 +1713,7 @@ thread (touch_input_gamepad relies on it); returns ERROR_SUCCESS or
 ERROR_DEVICE_NOT_CONNECTED for an unknown port */
 DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 {
+	static Uint64 last_input_pump_ms = 0;
 	int port = controller_port(device);
 	SDL_Gamepad *gamepads[PORT_COUNT], *gamepad;
 	int count;
@@ -1720,12 +1721,21 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 	int captured;
 	unsigned char prompt_buttons = 0;
 	int prompt_index;
+	Uint64 now_ms;
 
 	memset(state, 0, sizeof(*state));
 	if (port < 0)
 		return ERROR_DEVICE_NOT_CONNECTED;
-	virtual_gamepads_update();
-	platform_pump_events();
+	/* input_update() polls ports 0..3 back-to-back within microseconds. Pumping
+	SDL events once per frame/ms avoids 4x-16x redundant Emscripten gamepad
+	sampling and event-loop overhead in 2P-4P couch split-screen. */
+	now_ms = SDL_GetTicks();
+	if (port == 0 || now_ms != last_input_pump_ms)
+	{
+		last_input_pump_ms = now_ms;
+		virtual_gamepads_update();
+		platform_pump_events();
+	}
 	split_players = pc_menu_split_players() != 0;
 	count = sdl_gamepads(gamepads);
 	gamepad = port_gamepad(gamepads, count, port);
@@ -1840,32 +1850,98 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 
 DWORD WINAPI XInputSetState(HANDLE device, PXINPUT_FEEDBACK feedback)
 {
+	static pthread_mutex_t rumble_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+	static SDL_Gamepad *last_rumble_pad[PORT_COUNT];
+	static WORD last_rumble_left[PORT_COUNT];
+	static WORD last_rumble_right[PORT_COUNT];
+	static Uint64 last_rumble_ms[PORT_COUNT];
 	int port = controller_port(device);
 	SDL_Gamepad *gamepads[PORT_COUNT];
+	SDL_Gamepad *pad;
+	WORD left, right;
 	int count;
+	BOOL should_send = FALSE;
+	Uint64 now_ms;
 
 	if (!feedback)
 		return ERROR_INVALID_PARAMETER;
 	feedback->Header.dwStatus = ERROR_SUCCESS;
 	if (port < 0)
 		return ERROR_DEVICE_NOT_CONNECTED;
+	left = feedback->Rumble.wLeftMotorSpeed;
+	right = feedback->Rumble.wRightMotorSpeed;
 #if defined(HALO_ANDROID) || defined(HALO_WEB)
 	/* the phone vibrates for the touch controls' player (in a browser, where
 	it can) */
 	if (port == 0)
-		touch_input_rumble(feedback->Rumble.wLeftMotorSpeed, feedback->Rumble.wRightMotorSpeed);
+		touch_input_rumble(left, right);
 #endif
 	count = sdl_gamepads(gamepads);
+	pad = port_gamepad(gamepads, count, port);
 	/* (a DualSense's adaptive triggers: which pad this port has, and the
 	motors, after which the triggers are sent again: dualsense.c) */
-	dualsense_port(port, port_gamepad(gamepads, count, port), feedback->Rumble.wLeftMotorSpeed,
-		feedback->Rumble.wRightMotorSpeed);
-	if (port_gamepad(gamepads, count, port))
+	dualsense_port(port, pad, left, right);
+	now_ms = SDL_GetTicks();
+	pthread_mutex_lock(&rumble_cache_lock);
+	if (!pad)
+	{
+		last_rumble_pad[port] = NULL;
+		last_rumble_left[port] = 0;
+		last_rumble_right[port] = 0;
+		last_rumble_ms[port] = 0;
+	}
+	else
+	{
+		BOOL same_pad = (last_rumble_pad[port] == pad);
+		BOOL same_val = same_pad && last_rumble_left[port] == left && last_rumble_right[port] == right;
+		BOOL was_zero = !same_pad || (last_rumble_left[port] == 0 && last_rumble_right[port] == 0);
+		BOOL is_zero = (left == 0 && right == 0);
+		Uint64 elapsed = now_ms - last_rumble_ms[port];
+
+		if (is_zero)
+		{
+			/* Never spam blocking SDL_RumbleGamepad(0, 0) every frame while idle/in menus. */
+			should_send = !was_zero;
+		}
+		else if (was_zero)
+		{
+			/* Start of a rumble impulse: send immediately for crisp feedback. */
+			should_send = TRUE;
+		}
+		else if (same_val)
+		{
+#ifdef HALO_WEB
+			/* Emscripten SDL_RumbleGamepad runs a 3000ms dual-rumble via blocking
+			MAIN_THREAD_EM_ASM_INT; refresh well before expiry without per-frame stalls. */
+			should_send = elapsed >= 1500;
+#else
+			should_send = elapsed >= 50;
+#endif
+		}
+		else
+		{
+#ifdef HALO_WEB
+			/* Coalesce rapid motor-strength changes to <= 20 Hz so 1P-4P couch play
+			never stalls the WASM game thread / input_mutex on main-thread proxies. */
+			should_send = elapsed >= 50;
+#else
+			should_send = TRUE;
+#endif
+		}
+		if (should_send)
+		{
+			last_rumble_pad[port] = pad;
+			last_rumble_left[port] = left;
+			last_rumble_right[port] = right;
+			last_rumble_ms[port] = now_ms;
+		}
+	}
+	pthread_mutex_unlock(&rumble_cache_lock);
+	if (should_send && pad)
 	{
 		/* the game refreshes the motors every frame; rumble a little longer
 		than that so they do not stutter */
-		SDL_RumbleGamepad(port_gamepad(gamepads, count, port), feedback->Rumble.wLeftMotorSpeed,
-			feedback->Rumble.wRightMotorSpeed, 100);
+		SDL_RumbleGamepad(pad, left, right, 100);
 	}
 	return ERROR_SUCCESS;
 }

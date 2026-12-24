@@ -43,6 +43,9 @@ Conventions carried over from the Xbox:
 #ifdef HALO_ANDROID
 #include "../../android/include/android_render_policy.h"
 #endif
+#ifdef HALO_WEB
+#include <emscripten/html5.h>
+#endif
 
 #include <SDL3/SDL.h>
 
@@ -943,6 +946,31 @@ static GLuint shader_compiled(GLuint name)
 	return shader->shader;
 }
 
+#ifdef HALO_GLES
+/* Kick off GLSL compilation without blocking on glGetShaderiv(GL_COMPILE_STATUS),
+   letting the browser's ANGLE/GPU process compile vertex + fragment shaders in
+   parallel before glLinkProgram() checks status once. */
+static GLuint shader_start_compile(GLuint name)
+{
+	struct deferred_shader *shader;
+
+	if (!name || name > deferred_shader_count)
+		return 0;
+	shader = &deferred_shaders[name - 1];
+	if (shader->source)
+	{
+		GLuint s = glCreateShader(shader->type);
+		const char *src = shader->source;
+		glShaderSource(s, 1, &src, NULL);
+		glCompileShader(s);
+		shader->shader = s;
+		free(shader->source);
+		shader->source = NULL;
+	}
+	return shader->shader;
+}
+#endif
+
 #ifndef HALO_GLES
 
 /* the cache file: entries one after another, each a header (magic, the two
@@ -1757,11 +1785,13 @@ static GLuint prepare_fbo, prepare_color, prepare_array;
 static BOOL prepare_spot_models;
 static GLint prepare_draw_target;
 static void finish_shadow_programs(void);
+#elif defined(HALO_WEB)
+static void web_finish_prepared_programs(void);
 #endif
 
 int render_prepare_texture(void const *header)
 {
-#ifndef HALO_GLES
+#if !defined(HALO_GLES) || defined(HALO_WEB)
 	struct xgpu_texture_description description;
 	GLenum target;
 	if (device.gl_ready) return xgpu_texture_get(header, NULL, &target, &description) != 0;
@@ -1783,6 +1813,15 @@ int render_material_prepare_set_draw_flags(int flags)
 		if (prepare_fbo) glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prepare_draw_target);
 		xgpu_gl_end_external_pass();
 	}
+	material_preparing = flags;
+	return previous;
+}
+#elif defined(HALO_WEB)
+int render_material_prepare_set_draw_flags(int flags)
+{
+	int previous = material_preparing;
+	if (!flags)
+		memset(device.textures, 0, sizeof(device.textures));
 	material_preparing = flags;
 	return previous;
 }
@@ -1833,6 +1872,19 @@ int render_material_prepare_mode(int enabled)
 		memset(device.textures, 0, sizeof(device.textures));
 	}
 	return 1;
+#elif defined(HALO_WEB)
+	if (!device.gl_ready) return 0;
+	if (!enabled)
+	{
+		web_finish_prepared_programs();
+		memset(device.textures, 0, sizeof(device.textures));
+		material_preparing = 0;
+	}
+	else
+	{
+		material_preparing = enabled;
+	}
+	return 1;
 #else
 	(void)enabled;
 	return 0;
@@ -1849,6 +1901,12 @@ void render_prepare_map(char const *name)
 		shader_prepare_begin(name, program_cache_load, program_cache_store);
 		if (config_boolean("display.shader_prepare")) xgpu_texture_names_prepare();
 	}
+#elif defined(HALO_WEB)
+	if (device.gl_ready)
+	{
+		shader_prepare_begin(name, NULL, NULL);
+		if (config_boolean("display.shader_prepare")) xgpu_texture_names_prepare();
+	}
 #else
 	(void)name;
 #endif
@@ -1856,12 +1914,16 @@ void render_prepare_map(char const *name)
 
 void render_prepare_end(void)
 {
+#if !defined(HALO_GLES) || defined(HALO_WEB)
 #ifndef HALO_GLES
 	prepare_spot_models = FALSE;
+#endif
 	if (device.gl_ready)
 	{
 		shader_prepare_end();
+#ifndef HALO_GLES
 		xgpu_mcc_decode_dispose();
+#endif
 		xgpu_texture_names_dispose();
 	}
 #endif
@@ -4957,6 +5019,10 @@ static struct program_entry **program_hash_bucket(unsigned long long vertex_hash
 
 static void program_initialize(struct program_entry *entry, BOOL plasma_model, BOOL modern_shadow);
 
+#ifdef HALO_WEB
+static void web_queue_prepared_program(struct program_entry *entry, GLuint program, BOOL plasma_model, BOOL modern_shadow);
+#endif
+
 static struct program_entry *program_get(GLuint vertex_shader, GLuint fragment_shader, BOOL plasma_model, BOOL modern_shadow,
 	struct shadow_program_pair *pending)
 {
@@ -4971,6 +5037,9 @@ static struct program_entry *program_get(GLuint vertex_shader, GLuint fragment_s
 #ifndef HALO_GLES
 	if (!pending && !material_preparing && shader_prepare_needs_pair(shader_hash(vertex_shader), shader_hash(fragment_shader)))
 		shader_prepare_record(shader_compiled(vertex_shader), shader_compiled(fragment_shader), shader_hash(vertex_shader), shader_hash(fragment_shader));
+#elif defined(HALO_WEB)
+	if (!pending && !material_preparing && shader_prepare_needs_pair(shader_hash(vertex_shader), shader_hash(fragment_shader)))
+		shader_prepare_record(shader_start_compile(vertex_shader), shader_start_compile(fragment_shader), shader_hash(vertex_shader), shader_hash(fragment_shader));
 #endif
 	if (last && last_vertex_shader == vertex_shader && last_fragment_shader == fragment_shader)
 	{
@@ -5056,11 +5125,41 @@ static struct program_entry *program_get(GLuint vertex_shader, GLuint fragment_s
 		if (!program_finish_link(entry)) return NULL;
 	}
 #else
-	if (!shader_compiled(vertex_shader) || !shader_compiled(fragment_shader))
-		return NULL;
-	entry->program = xgpu_link_program(shader_compiled(vertex_shader), shader_compiled(fragment_shader), "shader");
-	if (!entry->program)
-		return NULL;
+	{
+#ifdef HALO_WEB
+		entry->program = shader_prepare_take(vertex_hash, fragment_hash);
+		if (!entry->program)
+		{
+			GLuint vs = shader_start_compile(vertex_shader);
+			GLuint fs = shader_start_compile(fragment_shader);
+			if (!vs || !fs)
+				return NULL;
+			if (material_preparing)
+			{
+				GLuint prog = glCreateProgram();
+				if (!prog)
+					return NULL;
+				glAttachShader(prog, vs);
+				glAttachShader(prog, fs);
+				glLinkProgram(prog);
+				entry->program = prog;
+				web_queue_prepared_program(entry, prog, plasma_model, modern_shadow);
+				return entry;
+			}
+			entry->program = xgpu_link_program(vs, fs, "shader");
+			if (!entry->program)
+				return NULL;
+		}
+#else
+		GLuint vs = shader_start_compile(vertex_shader);
+		GLuint fs = shader_start_compile(fragment_shader);
+		if (!vs || !fs)
+			return NULL;
+		entry->program = xgpu_link_program(vs, fs, "shader");
+		if (!entry->program)
+			return NULL;
+#endif
+	}
 #endif
 	program_initialize(entry, plasma_model, modern_shadow);
 	last = entry;
@@ -5158,6 +5257,78 @@ static void program_initialize(struct program_entry *entry, BOOL plasma_model, B
 		*hash_bucket = entry;
 	}
 }
+
+#ifdef HALO_WEB
+struct web_prepared_program
+{
+	struct program_entry *entry;
+	GLuint program;
+	BOOL plasma_model;
+	BOOL modern_shadow;
+};
+
+static struct web_prepared_program *web_prepared;
+static unsigned web_prepared_count, web_prepared_capacity;
+
+static void web_queue_prepared_program(struct program_entry *entry, GLuint program, BOOL plasma_model, BOOL modern_shadow)
+{
+	struct web_prepared_program *next;
+	if (web_prepared_count == web_prepared_capacity)
+	{
+		unsigned capacity = web_prepared_capacity ? web_prepared_capacity * 2 : 64;
+		next = realloc(web_prepared, capacity * sizeof(*next));
+		if (!next) return;
+		web_prepared = next;
+		web_prepared_capacity = capacity;
+	}
+	next = &web_prepared[web_prepared_count++];
+	next->entry = entry;
+	next->program = program;
+	next->plasma_model = plasma_model;
+	next->modern_shadow = modern_shadow;
+}
+
+static void web_finish_prepared_programs(void)
+{
+	unsigned i, linked = 0;
+	int parallel;
+	if (!web_prepared_count) return;
+	parallel = emscripten_webgl_enable_extension(
+		emscripten_webgl_get_current_context(), "KHR_parallel_shader_compile") ? 1 : 0;
+	for (i = 0; i < web_prepared_count; i++)
+	{
+		struct web_prepared_program *item = &web_prepared[i];
+		GLint status = 0;
+		if (parallel)
+		{
+			GLint ready = 0;
+			while (!ready)
+			{
+				glGetProgramiv(item->program, 0x91B1 /* GL_COMPLETION_STATUS_KHR */, &ready);
+				if (!ready) SDL_Delay(1);
+			}
+		}
+		glGetProgramiv(item->program, GL_LINK_STATUS, &status);
+		if (status)
+		{
+			item->entry->program = item->program;
+			program_initialize(item->entry, item->plasma_model, item->modern_shadow);
+			linked++;
+		}
+		else
+		{
+			glDeleteProgram(item->program);
+			item->entry->program = 0;
+		}
+	}
+	platform_log("web shader prewarm: linked %u/%u material programs (parallel=%d)",
+		linked, web_prepared_count, parallel);
+	free(web_prepared);
+	web_prepared = NULL;
+	web_prepared_count = 0;
+	web_prepared_capacity = 0;
+}
+#endif
 
 #ifndef HALO_GLES
 static struct shadow_program_pair *shadow_pairs;

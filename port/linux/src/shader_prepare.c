@@ -11,9 +11,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef HALO_GLES
+#if !defined(HALO_GLES) || defined(HALO_WEB)
 #include "../game/map_loading.h"
 #include <SDL3/SDL.h>
+#ifdef HALO_WEB
+#include <emscripten/html5.h>
+#endif
 #define PREPARE_MAGIC 0x31525053u
 #define PREPARE_COUNT 512
 #define PREPARE_SOURCE 65536u
@@ -155,9 +158,11 @@ void shader_prepare_begin(char const *map, shader_prepare_load_fn load, shader_p
     Uint64 started;
     shader_prepare_end();
     if (!map || !*map || !config_boolean("display.shader_prepare")) return;
+#ifndef HALO_WEB
     prepare.source = (PFNGLGETSHADERSOURCEPROC)SDL_GL_GetProcAddress("glGetShaderSource");
     prepare.detach = (PFNGLDETACHSHADERPROC)SDL_GL_GetProcAddress("glDetachShader");
     if (!prepare.source || !prepare.detach) return;
+#endif
     prepare.map = prepare_hash(map);
     if (snprintf(prepare.path, sizeof(prepare.path), "%s/shader_cache", platform_save_root()) >= sizeof(prepare.path)) return;
     posix_make_directory(prepare.path);
@@ -174,8 +179,13 @@ void shader_prepare_begin(char const *map, shader_prepare_load_fn load, shader_p
     }
     if (!exit_registered) { atexit(prepare_save); exit_registered = 1; }
     started = SDL_GetTicksNS();
+#ifdef HALO_WEB
+    parallel = emscripten_webgl_enable_extension(
+        emscripten_webgl_get_current_context(), "KHR_parallel_shader_compile") ? 1 : 0;
+#else
     parallel = SDL_GL_ExtensionSupported("GL_ARB_parallel_shader_compile") ||
         SDL_GL_ExtensionSupported("GL_KHR_parallel_shader_compile");
+#endif
     /* Submit all missing pairs before waiting. Deleted attached shaders remain
      * alive through linking. A refused recipe falls back to normal translation. */
     for (i = 0; i < prepare.count; i++) {
@@ -193,7 +203,9 @@ void shader_prepare_begin(char const *map, shader_prepare_load_fn load, shader_p
             glCompileShader(vertex); glCompileShader(fragment);
             glAttachShader(entry->program, vertex); glAttachShader(entry->program, fragment);
             entry->vertex_shader = vertex; entry->fragment_shader = fragment;
+#ifndef HALO_GLES
             glProgramParameteri(entry->program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+#endif
             glLinkProgram(entry->program);
             entry->linked = 1;
             linked++;
@@ -222,8 +234,13 @@ void shader_prepare_begin(char const *map, shader_prepare_load_fn load, shader_p
         glGetProgramiv(entry->program, GL_LINK_STATUS, &status);
         /* These temporary compiler objects must not acquire the transferred
          * program's context lifetime. They were marked for deletion above. */
+#ifdef HALO_WEB
+        if (entry->vertex_shader) glDetachShader(entry->program, entry->vertex_shader);
+        if (entry->fragment_shader) glDetachShader(entry->program, entry->fragment_shader);
+#else
         if (entry->vertex_shader) prepare.detach(entry->program, entry->vertex_shader);
         if (entry->fragment_shader) prepare.detach(entry->program, entry->fragment_shader);
+#endif
         entry->vertex_shader = entry->fragment_shader = 0;
         if (!status) { glDeleteProgram(entry->program); entry->program = 0; }
         else if (store && entry->linked) store(entry->program, entry->pair.vertex, entry->pair.fragment);
@@ -267,8 +284,13 @@ void shader_prepare_record(unsigned int vertex, unsigned int fragment,
     memset(&entry, 0, sizeof(entry));
     entry.vertex = calloc(vertex_bytes, 1); entry.fragment = calloc(fragment_bytes, 1);
     if (!entry.vertex || !entry.fragment) { free(entry.vertex); free(entry.fragment); return; }
+#ifdef HALO_WEB
+    glGetShaderSource(vertex, vertex_bytes, NULL, entry.vertex);
+    glGetShaderSource(fragment, fragment_bytes, NULL, entry.fragment);
+#else
     prepare.source(vertex, vertex_bytes, NULL, entry.vertex);
     prepare.source(fragment, fragment_bytes, NULL, entry.fragment);
+#endif
     entry.pair.vertex = prepare_hash(entry.vertex); entry.pair.fragment = prepare_hash(entry.fragment);
     if (entry.pair.vertex != vertex_hash || entry.pair.fragment != fragment_hash) {
         free(entry.vertex); free(entry.fragment); return;

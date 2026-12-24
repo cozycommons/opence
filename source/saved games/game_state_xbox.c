@@ -149,6 +149,14 @@ static HANDLE game_state_open_persistent_storage(
 /* ---------- globals */
 
 static struct xbox_game_state_globals_prefix xbox_game_state_globals = { 0 };
+#ifdef HALO_WEB
+/* WebGL/WASM: z:\savegame.bin is only the in-session checkpoint revert scratch
+   copy (persistent saves go through game_state_write_to_persistent_storage on
+   Save & Quit). Keeping this 22 MB scratch copy in WASM RAM avoids a 400-800 ms
+   synchronous OPFS disk stall on every campaign checkpoint. */
+static void *web_revert_buffer = NULL;
+static unsigned long web_revert_buffer_size = 0;
+#endif
 
 /* ---------- public code */
 
@@ -231,6 +239,20 @@ void game_state_create_or_open_file(
 		87,
 		!xbox_game_state_globals.file_open);
 
+#ifdef HALO_WEB
+	if (!web_revert_buffer || web_revert_buffer_size != xbox_game_state_globals.buffer_size)
+	{
+		free(web_revert_buffer);
+		web_revert_buffer = malloc(xbox_game_state_globals.buffer_size);
+		web_revert_buffer_size = web_revert_buffer ? xbox_game_state_globals.buffer_size : 0;
+	}
+	if (web_revert_buffer)
+	{
+		xbox_game_state_globals.handle = INVALID_HANDLE_VALUE;
+		xbox_game_state_globals.file_open = TRUE;
+		return;
+	}
+#endif
 	xbox_game_state_globals.handle = CreateFileA("z:\\savegame.bin",
 		GENERIC_READ|GENERIC_WRITE, 0, NULL, OPEN_ALWAYS,
 		FILE_FLAG_NO_BUFFERING|FILE_FLAG_SEQUENTIAL_SCAN, NULL);
@@ -261,6 +283,16 @@ void game_state_close_file(
 		"c:\\halo\\SOURCE\\saved games\\game_state_xbox.c",
 		106,
 		xbox_game_state_globals.file_open);
+#ifdef HALO_WEB
+	if (web_revert_buffer)
+	{
+		free(web_revert_buffer);
+		web_revert_buffer = NULL;
+		web_revert_buffer_size = 0;
+		xbox_game_state_globals.file_open = FALSE;
+		return;
+	}
+#endif
 	CloseHandle(xbox_game_state_globals.handle);
 	xbox_game_state_globals.file_open = FALSE;
 
@@ -282,6 +314,14 @@ boolean game_state_write_to_file(
 		121,
 		xbox_game_state_globals.file_open);
 
+#ifdef HALO_WEB
+	if (web_revert_buffer && web_revert_buffer_size == xbox_game_state_globals.buffer_size)
+	{
+		memcpy(web_revert_buffer, xbox_game_state_globals.buffer, xbox_game_state_globals.buffer_size);
+		xbox_game_state_globals.file_valid_for_read = TRUE;
+		return TRUE;
+	}
+#endif
 	if (SetFilePointer(xbox_game_state_globals.handle, 0, NULL, FILE_BEGIN) !=
 			INVALID_SET_FILE_POINTER &&
 		WriteFile(xbox_game_state_globals.handle, xbox_game_state_globals.buffer,
@@ -322,6 +362,13 @@ boolean game_state_read_from_file(
 		"c:\\halo\\SOURCE\\saved games\\game_state_xbox.c",
 		146,
 		xbox_game_state_globals.file_valid_for_read || recover_saved_games_hack);
+
+#ifdef HALO_WEB
+	if (web_revert_buffer && web_revert_buffer_size == xbox_game_state_globals.buffer_size)
+	{
+		return game_state_image_accept(web_revert_buffer, xbox_game_state_globals.buffer_size) ? TRUE : FALSE;
+	}
+#endif
 
 	/* port: read beside the game state, and taken once checked */
 	image = malloc(xbox_game_state_globals.buffer_size);

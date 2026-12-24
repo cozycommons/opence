@@ -48,8 +48,12 @@ measurement). The desktop builds' cache is 256 MB, half their 512 MB memory
 window (port/linux/src/platform.h), whose pages are backed as they are used.
 Android's window is 128 MB, as the web build's, and its cache the Xbox's. */
 
-#if defined(HALO_ARM64_GUEST) || defined(HALO_WEB)
+#if defined(HALO_ARM64_GUEST)
 #define HALO_PORT_TEXTURE_CACHE_PAGE_COUNT 0x580 /* (0x580) */
+#elif defined(HALO_WEB)
+/* 56 MB texture cache inside the 128 MB web Xbox window (2.5x Xbox's 22 MB)
+   to keep multiplayer map textures resident and avoid blocking OPFS reloads. */
+#define HALO_PORT_TEXTURE_CACHE_PAGE_COUNT 0xE00 /* (0x580) */
 #else
 #define HALO_PORT_TEXTURE_CACHE_PAGE_COUNT 0x4000 /* (0x580) */
 #endif
