@@ -197,6 +197,7 @@ symbols in this file:
 #include "input/input_abstraction.h"
 #include "interface/ui_widget.h"
 #include "interface/player_ui.h"
+#include "items/weapon_definitions.h"
 #include "items/weapons.h"
 #include "main/main.h"
 #include "objects/objects.h"
@@ -768,6 +769,14 @@ static void handle_one_player_input(
 			player->zoom_level = weapon_rotate_zoom_level(
 				current_weapon_index,
 				player->zoom_level);
+		}
+
+		{
+			extern void halo_linux_touch_zoom_levels(short gamepad_index, int levels);
+
+			halo_linux_touch_zoom_levels(local_player_index,
+				current_weapon_index == NONE || passenger_camera_enabled(local_player_index) ? 0 :
+				weapon_definition_get(weapon_get(current_weapon_index)->definition_index)->weapon.zoom_level_count);
 		}
 
 		if (!director_inhibited_facing(local_player_index))

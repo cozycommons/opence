@@ -111,6 +111,11 @@ int host_touch_stronger_assist(void)
 	return __atomic_load_n(&web_shared[_web_touch_stronger_assist], __ATOMIC_RELAXED);
 }
 
+void host_touch_zoom_levels(int levels)
+{
+	__atomic_store_n(&web_shared[_web_touch_zoom_levels], levels, __ATOMIC_RELAXED);
+}
+
 void host_touch_on_target(int weapon)
 {
 	__atomic_store_n(&web_shared[_web_touch_target_weapon], weapon, __ATOMIC_RELAXED);

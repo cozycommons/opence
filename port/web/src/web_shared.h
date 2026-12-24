@@ -45,7 +45,8 @@ enum
 	_web_touch_target_frame = 51,
 	_web_touch_target_weapon = 52,
 	_web_touch_stronger_assist = 53,
-	WEB_SHARED_WORDS = 54,
+	_web_touch_zoom_levels = 54,
+	WEB_SHARED_WORDS = 55,
 };
 
 #define WEB_TOUCH_INPUTS 17

@@ -485,6 +485,19 @@ int halo_linux_touch_stronger_assist(short gamepad_index)
 #endif
 }
 
+void halo_linux_touch_zoom_levels(short gamepad_index, int levels)
+{
+#if defined(HALO_WEB)
+	extern void host_touch_zoom_levels(int levels);
+
+	if (gamepad_index == 0)
+		host_touch_zoom_levels(levels);
+#else
+	(void)gamepad_index;
+	(void)levels;
+#endif
+}
+
 void halo_linux_touch_on_target(short gamepad_index, int weapon)
 {
 #if defined(HALO_WEB)
