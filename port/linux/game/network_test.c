@@ -1177,7 +1177,8 @@ void network_test_update(
 	if (game_in_progress() && !main_menu_loaded && game_time_get() - network_test.logged_time >= TICKS_PER_SECOND)
 	{
 		network_test.logged_time = game_time_get();
-		network_test_log_players();
+		if (getenv("HALO_NETWORK_TEST_LOG") != NULL)
+			network_test_log_players();
 		if (network_test.shoot_interval > 0.0f &&
 			game_time_get() % MAX(1, (long)(network_test.shoot_interval * TICKS_PER_SECOND)) < TICKS_PER_SECOND)
 		{
@@ -1536,8 +1537,8 @@ void network_test_update(
 		return;
 	}
 	network_test.menu_seconds += seconds;
-	/* (the main menu settling first) */
-	if (network_test.menu_seconds < 2.0f)
+	/* (let one menu frame settle instead of stalling 2.0s on direct launch) */
+	if (network_test.menu_seconds < 0.05f)
 		return;
 
 	switch (network_test.mode)
@@ -1636,7 +1637,7 @@ void network_test_update(
 			network_test.setup_seconds += seconds;
 			/* the map (fast setup clears it), and a player for controller 1, as
 			pressing A in the lobby adds one */
-			if (!network_test.map_set && network_test.setup_seconds >= 1.0f && global_network_game_server_get())
+			if (!network_test.map_set && network_test.setup_seconds >= 0.05f && global_network_game_server_get())
 			{
 				char path[128];
 				char variant_name[64];
@@ -1680,12 +1681,12 @@ void network_test_update(
 				}
 				network_test.map_set = TRUE;
 			}
-			if (!network_test.player_added && network_test.setup_seconds >= 2.0f && global_network_game_client_get())
+			if (!network_test.player_added && network_test.setup_seconds >= 0.1f && global_network_game_client_get())
 			{
 				network_test_set_name();
 				network_test.player_added = network_game_client_add_player(global_network_game_client_get(), 0);
 			}
-			if (network_test.setup_seconds >= network_test.start_delay)
+			if (network_test.map_set && network_test.player_added && network_test.setup_seconds >= network_test.start_delay)
 			{
 				network_test.started = TRUE;
 				network_game_client_request_immediate_start();

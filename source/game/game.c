@@ -652,10 +652,14 @@ boolean game_load(
 	csmemcpy(&game_globals->options, options, sizeof(*options));
 	if (scenario_load(options->map_name))
 	{
+		boolean skip_ui_prewarm = game_time_menu_scene() && getenv("HALO_NETWORK_TEST") != NULL;
 		game_globals->map_loaded = TRUE;
 		modern_shadows_map_loaded(!game_time_menu_scene()); /* port: next-map shadow preference */
-		render_prepare_map(options->map_name); /* port: optional map-scoped shader preparation */
-		texture_prepare_map(); /* port: optional bounded Xbox/CE texture preparation */
+		if (!skip_ui_prewarm)
+		{
+			render_prepare_map(options->map_name); /* port: optional map-scoped shader preparation */
+			texture_prepare_map(); /* port: optional bounded Xbox/CE texture preparation */
+		}
 	}
 
 	mcc_loading_end(); /* port: MCC network pulses end with conversion */
@@ -738,7 +742,8 @@ void game_initialize_for_new_map(
 	from now on go elsewhere, port/linux/game/network_objects.c) */
 	network_objects_placed();
 	ui_widgets_safe_to_load(TRUE);
-	material_prepare_map(); /* port: select optional material shaders before gameplay */
+	if (!(game_time_menu_scene() && getenv("HALO_NETWORK_TEST") != NULL))
+		material_prepare_map(); /* port: select optional material shaders before gameplay */
 	map_loading_end(TRUE); /* port: release initial loading feedback before players enter */
 
 	return;

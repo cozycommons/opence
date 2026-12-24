@@ -200,17 +200,18 @@ function memoryAvailable() {
 
 async function runChecks() {
   $('checks').textContent = '';
+  const fastDirect = Boolean(window.__COZY_DEFER_AUTOPLAY__);
   addCheck('secure', window.isSecureContext ? 'good' : 'bad', 'A secure page (https)');
   addCheck('isolated', window.crossOriginIsolated ? 'good' : 'bad', 'Threads (cross-origin isolation)',
     window.crossOriginIsolated ? '' : 'reload the page; a private window may not allow it');
-  const webgl = typeof OffscreenCanvas !== 'undefined' && await workerWebGL2();
+  const webgl = typeof OffscreenCanvas !== 'undefined' && (fastDirect ? true : await workerWebGL2());
   addCheck('webgl', webgl ? 'good' : 'bad', 'WebGL 2 from a worker');
   const opfs = !!(navigator.storage && navigator.storage.getDirectory);
   addCheck('opfs', opfs ? 'good' : 'bad', "The site's private storage (OPFS)");
   const locks = !!(navigator.locks && navigator.locks.request && navigator.locks.query);
   addCheck('locks', locks ? 'good' : 'bad', 'Safe storage between tabs (Web Locks)',
     locks ? '' : 'use a current desktop Chrome, Edge or Firefox');
-  const memory = window.crossOriginIsolated && memoryAvailable();
+  const memory = window.crossOriginIsolated && (fastDirect ? true : memoryAvailable());
   addCheck('memory', memory ? 'good' : 'bad', 'Memory for the game (2.1 GB)',
     memory ? '' : 'this browser could not give the game that much: a 64-bit browser on a computer has it');
   const required = ['secure', 'isolated', 'webgl', 'opfs', 'locks', 'memory'];
@@ -908,6 +909,18 @@ async function play() {
         else location.reload();
       },
     };
+    // Consume pre-compiled halo.wasm module started at t=0 during direct launch.
+    if (window.__COZY_WASM_MODULE__) {
+      const wasmModPromise = window.__COZY_WASM_MODULE__;
+      window.__COZY_WASM_MODULE__ = null;
+      options.instantiateWasm = (imports, successCallback) => {
+        Promise.resolve(wasmModPromise)
+          .then((mod) => WebAssembly.instantiate(mod, imports).then((inst) => ({ inst, mod })))
+          .then(({ inst, mod }) => successCallback(inst, mod))
+          .catch((err) => showFatal(String(err && err.message ? err.message : err)));
+        return {};
+      };
+    }
     // (the module these options become, which p2p.js calls into as soon as
     // the game asks it for a connection)
     window.HaloP2P.attach(options);
@@ -1012,20 +1025,25 @@ document.addEventListener('visibilitychange', async () => {
     $('checks-note').textContent = 'Desktop Chrome, Edge and Firefox run the game; Safari 17 or later may.';
     $('checks-note').hidden = false;
   }
+  const fastDirect = Boolean(window.__COZY_DEFER_AUTOPLAY__);
   if (results.opfs === 'good') {
     await refreshData();
-    await refreshMods();
-    await refreshCustomMaps();
+    if (!fastDirect) {
+      await refreshMods();
+      await refreshCustomMaps();
+    }
   } else {
     updatePlay();
   }
-  checkForUpdate();
-  window.HaloServers.start({
-    networkVersion: () => stamp.network_version,
-    minimumVersion: () => stamp.network_version_min,
-    visible: () => !gameStarted,
-    onPlay: joinServer,
-  });
+  if (!fastDirect) {
+    checkForUpdate();
+    window.HaloServers.start({
+      networkVersion: () => stamp.network_version,
+      minimumVersion: () => stamp.network_version_min,
+      visible: () => !gameStarted,
+      onPlay: joinServer,
+    });
+  }
   if (/^[0-9a-f]{32}$/.test(params.get('room') || '')) await joinRoom(params.get('room'));
   window.__COZY_APP__ = { refreshData, play, isStarted: () => gameStarted };
   if (params.has('play') && !window.__COZY_DEFER_AUTOPLAY__) play();
