@@ -126,8 +126,10 @@ static void atlas_reset(float scale)
 		glyphs[index].font = -1;
 	atlas_scale = scale;
 	pack_x = pack_y = pack_row_height = 0;
-	dirty_top = 0;
-	dirty_bottom = ATLAS_SIZE;
+	/* (every glyph placed after a reset widens dirty_top..dirty_bottom across
+	its own padded rows, so unpopulated rows below need not be uploaded) */
+	dirty_top = ATLAS_SIZE;
+	dirty_bottom = 0;
 }
 
 long text_hires_font(char const *tag_name, float cap_height, short const *letter_widths, float oversample)
@@ -366,7 +368,7 @@ unsigned int text_hires_atlas_texture(unsigned long data)
 		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, ATLAS_SIZE, ATLAS_SIZE, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
 		xgpu_gl_state_invalidate();
 		dirty_top = 0;
-		dirty_bottom = ATLAS_SIZE;
+		dirty_bottom = pack_y + pack_row_height;
 	}
 	if (dirty_top < dirty_bottom)
 	{

@@ -275,6 +275,15 @@ struct hud_message_definition
 	byte pad8B;
 };
 
+/* port: pad8B marks ambient kill lines from other players (display.kill_feed);
+at most two may sit in the 4-slot queue so the player's own lines always win */
+enum
+{
+	HUD_MESSAGE_OWN = 0,
+	HUD_MESSAGE_AMBIENT_KILL = 1,
+	HUD_MESSAGE_MAX_AMBIENT_KILLS = 2
+};
+
 struct hud_state_message_definition
 {
 	char name[32];
@@ -464,6 +473,9 @@ static struct hud_message_definition *find_free_hud_message(
 	struct hud_messaging_datum_definition *datum,
 	long item_definition_index,
 	char message_offset);
+/* port: slot choice for other players' kill lines (display.kill_feed) */
+static struct hud_message_definition *find_ambient_hud_message(
+	struct hud_messaging_datum_definition *datum);
 static void render_state_text(
 	rectangle2d *bounds,
 	rectangle2d *cursor_bounds,
@@ -1216,6 +1228,7 @@ void scripted_hud_messages_clear(
 		do
 		{
 			message->valid = FALSE;
+			message->pad8B = HUD_MESSAGE_OWN; /* port: clear ambient tag */
 			message++;
 		}
 		while (--message_count);
@@ -1272,7 +1285,40 @@ void hud_print_message(
 		message->time = game_time_get();
 		message->valid = TRUE;
 		message->magic_number = hud_messaging_globals->magic_number++;
+		message->pad8B = HUD_MESSAGE_OWN; /* port: player's own message */
 		datum->leave_first_line_blank = FALSE;
+	}
+
+	return;
+}
+
+/* port: print another player's kill line (display.kill_feed) without ever
+evicting or pushing off the player's own messages, pickups or objectives */
+void hud_messaging_port_print_kill(
+	short local_player_index,
+	wchar_t const *message_text)
+{
+	if (local_player_index >= 0 &&
+		local_player_index < NUMBER_OF_HUD_MESSAGING_DATUMS &&
+		hud_messaging_globals)
+	{
+		struct hud_messaging_datum_definition *datum =
+			&hud_messaging_globals->message_data[local_player_index];
+		struct hud_message_definition *message = find_ambient_hud_message(datum);
+
+		if (message)
+		{
+			ustrncpy(message->text, message_text, NUMBEROF(message->text));
+			message->text[NUMBEROF(message->text) - 1] = 0;
+			message->item_definition_index = NONE;
+			/* (a pickup that takes this line's place counts from none) */
+			message->quantity = 0;
+			message->time = game_time_get();
+			message->valid = TRUE;
+			message->magic_number = hud_messaging_globals->magic_number++;
+			message->pad8B = HUD_MESSAGE_AMBIENT_KILL;
+			datum->leave_first_line_blank = FALSE;
+		}
 	}
 
 	return;
@@ -1301,6 +1347,7 @@ void hud_add_item_message(
 		message->time = game_time_get();
 		message->valid = TRUE;
 		message->magic_number = hud_messaging_globals->magic_number++;
+		message->pad8B = HUD_MESSAGE_OWN; /* port: player's own pickup */
 		datum->leave_first_line_blank = FALSE;
 	}
 
@@ -1342,6 +1389,10 @@ static struct hud_message_definition *find_free_hud_message(
 	struct hud_message_definition *result = NULL;
 	long oldest_time = LONG_MAX;
 	short oldest_message_index = 0;
+	/* port: evict an ambient kill line before any of the player's own */
+	long oldest_ambient_time = LONG_MAX;
+	short oldest_ambient_magic = 0;
+	short oldest_ambient_index = NONE;
 	short message_index = 0;
 
 	do
@@ -1359,10 +1410,23 @@ static struct hud_message_definition *find_free_hud_message(
 				break;
 			}
 		}
-		else if (oldest_time > message->time)
+		else
 		{
-			oldest_time = message->time;
-			oldest_message_index = message_index;
+			if (message->pad8B != HUD_MESSAGE_OWN &&
+				(oldest_ambient_index == NONE ||
+				message->time < oldest_ambient_time ||
+				(message->time == oldest_ambient_time &&
+					(short)message->magic_number < oldest_ambient_magic)))
+			{
+				oldest_ambient_time = message->time;
+				oldest_ambient_magic = (short)message->magic_number;
+				oldest_ambient_index = message_index;
+			}
+			if (oldest_time > message->time)
+			{
+				oldest_time = message->time;
+				oldest_message_index = message_index;
+			}
 		}
 
 		message_index++;
@@ -1370,16 +1434,76 @@ static struct hud_message_definition *find_free_hud_message(
 	while ((word)message_index < NUMBER_OF_HUD_MESSAGES_PER_DATUM);
 
 	if (!result)
-		result = &datum->messages[oldest_message_index];
+	{
+		result = oldest_ambient_index != NONE ?
+			&datum->messages[oldest_ambient_index] :
+			&datum->messages[oldest_message_index];
+	}
 
 	return result;
+}
+
+/* port: pick a slot for another player's kill line (display.kill_feed): at
+most HUD_MESSAGE_MAX_AMBIENT_KILLS may occupy the queue at once, and an
+ambient kill never evicts a player's own message (returns NULL if full) */
+static struct hud_message_definition *find_ambient_hud_message(
+	struct hud_messaging_datum_definition *datum)
+{
+	struct hud_message_definition *free_slot = NULL;
+	struct hud_message_definition *oldest_ambient = NULL;
+	long oldest_ambient_time = LONG_MAX;
+	short oldest_ambient_magic = 0;
+	short ambient_count = 0;
+	short message_index;
+
+	for (message_index = 0;
+		message_index < NUMBER_OF_HUD_MESSAGES_PER_DATUM;
+		message_index++)
+	{
+		struct hud_message_definition *message = &datum->messages[message_index];
+
+		if (!message->valid)
+		{
+			if (!free_slot)
+				free_slot = message;
+		}
+		else if (message->pad8B != HUD_MESSAGE_OWN)
+		{
+			ambient_count++;
+			if (!oldest_ambient ||
+				message->time < oldest_ambient_time ||
+				(message->time == oldest_ambient_time &&
+					(short)message->magic_number < oldest_ambient_magic))
+			{
+				oldest_ambient = message;
+				oldest_ambient_time = message->time;
+				oldest_ambient_magic = (short)message->magic_number;
+			}
+		}
+	}
+
+	if (ambient_count >= HUD_MESSAGE_MAX_AMBIENT_KILLS)
+		return oldest_ambient;
+	if (free_slot)
+		return free_slot;
+	return oldest_ambient;
 }
 
 static long compare_messages(
 	struct hud_message_definition const *message_a,
 	struct hud_message_definition const *message_b)
 {
-	long difference = message_b->time - message_a->time;
+	long difference;
+
+	/* port: keep valid messages ahead of empty slots and the player's own
+	messages ahead of other players' kill lines, so ambient kills cannot push
+	an own line past maximum_message_count (split screen or pickup prompt) */
+	if (message_a->valid != message_b->valid)
+		return message_b->valid - message_a->valid;
+	if (message_a->valid && message_a->pad8B != message_b->pad8B)
+		return (long)message_a->pad8B - (long)message_b->pad8B;
+
+	difference = message_b->time - message_a->time;
 
 	if (!difference)
 	{
@@ -1984,7 +2108,25 @@ void hud_messaging_update(
 			message->valid = (real)(now - message->time) <
 				(hud_msg_def->fade_time + hud_msg_def->up_time) * TICKS_PER_SECOND;
 			if (!message->valid)
+			{
 				message->time = NONE;
+				message->pad8B = HUD_MESSAGE_OWN; /* port: clear ambient tag */
+			}
+		}
+		/* port: expire ambient kill lines that sat below maximum_message_count
+		while the player's own messages filled the screen */
+		for (; message_index < NUMBER_OF_HUD_MESSAGES_PER_DATUM; message_index++)
+		{
+			struct hud_message_definition *message = &datum->messages[message_index];
+
+			if (message->valid && message->pad8B != HUD_MESSAGE_OWN &&
+				(real)(game_time_get() - message->time) >=
+					(hud_msg_def->fade_time + hud_msg_def->up_time) * TICKS_PER_SECOND)
+			{
+				message->valid = FALSE;
+				message->time = NONE;
+				message->pad8B = HUD_MESSAGE_OWN;
+			}
 		}
 	}
 

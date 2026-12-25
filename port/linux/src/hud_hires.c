@@ -85,8 +85,10 @@ static pthread_cond_t decode_finished = PTHREAD_COND_INITIALIZER;
 static int decode_running, decode_stopping;
 #ifdef HALO_WEB
 /* the pixels decoded and not drawn yet: the thread stops while they are this
-many, so that sheets never drawn (a scope's) do not fill a phone's memory */
-enum { DECODED_WAITING_BYTES = 64 << 20 };
+many, so that sheets never drawn (a scope's) do not fill a phone's memory;
+88 MB fits the first-frame HUD sheets (84.5 MB) before pass 1's damage arrows
+and scopes */
+enum { DECODED_WAITING_BYTES = 88 << 20 };
 static unsigned long decode_waiting_bytes;
 #endif
 #endif
@@ -898,10 +900,13 @@ unsigned int hud_hires_override_texture(long asset, unsigned long *levels)
 			decoded = 1;
 #ifdef HALO_WEB
 			decode_waiting_bytes -= pixels ? width * height * 4 : 0;
-			pthread_cond_broadcast(&decode_finished);
 #endif
 		}
 		textures[asset].decode_state = _decode_none;
+#ifdef HALO_WEB
+		/* (the thread may wait for room for this very image) */
+		pthread_cond_broadcast(&decode_finished);
+#endif
 		pthread_mutex_unlock(&decode_lock);
 		frame_cost_scope_exit()
 #endif
@@ -927,45 +932,81 @@ unsigned int hud_hires_override_texture(long asset, unsigned long *levels)
 /* ---------- decoding ahead */
 
 #ifdef HUD_HIRES_DECODE_AHEAD
+/* pass 0 decodes sheets the HUD draws as soon as play starts; pass 1 holds
+back damage arrows and zoomed scopes so the waiting cap never stops before
+meters, backgrounds, waypoints or the motion sensor */
+static int decode_pass(long asset)
+{
+	const char *tag = hud_hires_embedded[asset].tag;
+
+	return tag && (strstr(tag, "scope") || strstr(tag, "angle_ticks") || strstr(tag, "damage_arrows")) ? 1 : 0;
+}
+
 static void *decode_thread_main(void *unused)
 {
 	long asset, count = hud_hires_asset_count();
+	int pass, stopped = 0;
 
 	(void)unused;
-	for (asset = 0; asset < count; asset++)
+	for (pass = 0; pass < 2 && !stopped; pass++)
 	{
-		const struct hud_hires_embedded *embedded = &hud_hires_embedded[asset];
-		unsigned long width = 0, height = 0;
-		unsigned char *pixels;
+		for (asset = 0; asset < count; asset++)
+		{
+			const struct hud_hires_embedded *embedded = &hud_hires_embedded[asset];
+			unsigned long width = 0, height = 0;
+			unsigned char *pixels;
+#ifdef HALO_WEB
+			unsigned long expected = (unsigned long)embedded->width * embedded->height * 4;
+#endif
 
-		pthread_mutex_lock(&decode_lock);
+			if (decode_pass(asset) != pass)
+				continue;
+			pthread_mutex_lock(&decode_lock);
+			if (decode_stopping)
+			{
+				stopped = 1;
+				pthread_mutex_unlock(&decode_lock);
+				break;
+			}
+			if (textures[asset].decode_state != _decode_queued)
+			{
+				pthread_mutex_unlock(&decode_lock);
+				continue;
+			}
 #ifdef HALO_WEB
-		while (decode_waiting_bytes >= DECODED_WAITING_BYTES && !decode_stopping)
-			pthread_cond_wait(&decode_finished, &decode_lock);
+			while (decode_waiting_bytes &&
+				(expected > DECODED_WAITING_BYTES || decode_waiting_bytes > DECODED_WAITING_BYTES - expected) &&
+				!decode_stopping)
+			{
+				pthread_cond_wait(&decode_finished, &decode_lock);
+			}
+			if (decode_stopping)
+			{
+				stopped = 1;
+				pthread_mutex_unlock(&decode_lock);
+				break;
+			}
+			/* (the game thread may have drawn and decoded this asset while we waited) */
+			if (textures[asset].decode_state != _decode_queued)
+			{
+				pthread_mutex_unlock(&decode_lock);
+				continue;
+			}
 #endif
-		if (decode_stopping)
-		{
+			textures[asset].decode_state = _decode_decoding;
 			pthread_mutex_unlock(&decode_lock);
-			break;
-		}
-		if (textures[asset].decode_state != _decode_queued)
-		{
-			pthread_mutex_unlock(&decode_lock);
-			continue;
-		}
-		textures[asset].decode_state = _decode_decoding;
-		pthread_mutex_unlock(&decode_lock);
-		pixels = png_decode((const unsigned char *)embedded->png, embedded->png_size, &width, &height);
-		pthread_mutex_lock(&decode_lock);
-		textures[asset].pixels = pixels;
-		textures[asset].width = width;
-		textures[asset].height = height;
+			pixels = png_decode((const unsigned char *)embedded->png, embedded->png_size, &width, &height);
+			pthread_mutex_lock(&decode_lock);
+			textures[asset].pixels = pixels;
+			textures[asset].width = width;
+			textures[asset].height = height;
 #ifdef HALO_WEB
-		decode_waiting_bytes += pixels ? width * height * 4 : 0;
+			decode_waiting_bytes += pixels ? width * height * 4 : 0;
 #endif
-		textures[asset].decode_state = _decode_done;
-		pthread_cond_broadcast(&decode_finished);
-		pthread_mutex_unlock(&decode_lock);
+			textures[asset].decode_state = _decode_done;
+			pthread_cond_broadcast(&decode_finished);
+			pthread_mutex_unlock(&decode_lock);
+		}
 	}
 	pthread_mutex_lock(&decode_lock);
 	decode_running = 0;

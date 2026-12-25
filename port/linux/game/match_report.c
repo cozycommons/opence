@@ -2,7 +2,7 @@
 MATCH_REPORT.C
 
 The browser build tells its page when a multiplayer game starts and how it
-ended (web_library.js's web_js_post, kind 7, as JSON): the map, the gametype,
+ended (web_library.js's web_js_post_later, kind 7, as JSON): the map, the gametype,
 the teams' scores and each player's score, kills, deaths, result and stats, as this
 machine's own scoreboard has them; each kill, for the page's kill feed; and a
 host's map it does not have. The other builds compile this to nothing.
@@ -40,8 +40,7 @@ Called from the main loop every frame (main.c).
 #include <stdlib.h>
 #include <string.h>
 
-void web_js_post(int kind, const char *text);
-/* the same without waiting for the page, which frees the text */
+/* web_library.js: queued for the page without waiting on its thread, which frees the text */
 void web_js_post_later(int kind, char *text);
 
 enum
@@ -54,6 +53,14 @@ enum
 	/* game_engine_oddball.c's _oddball_terminator, the ball scored by kills */
 	ODDBALL_TERMINATOR = 2,
 };
+
+static void match_report_send(const char *text)
+{
+	char *copy = text ? strdup(text) : NULL;
+
+	if (copy)
+		web_js_post_later(WEB_POST_MATCH, copy);
+}
 
 static struct
 {
@@ -156,7 +163,6 @@ static void match_report_feed_player(struct server_json *json, const char *key, 
 static void match_report_feed(long killer, long victim, boolean friendly, const char *damage)
 {
 	struct server_json json;
-	char *text;
 
 	server_json_begin(&json);
 	server_json_object_begin(&json, NULL);
@@ -169,9 +175,8 @@ static void match_report_feed(long killer, long victim, boolean friendly, const 
 	else
 		server_json_boolean(&json, "suicide", killer == victim);
 	server_json_object_end(&json);
-	text = json.failed ? NULL : strdup(server_json_text(&json));
-	if (text)
-		web_js_post_later(WEB_POST_MATCH, text);
+	if (!json.failed)
+		match_report_send(server_json_text(&json));
 	server_json_free(&json);
 }
 
@@ -330,7 +335,7 @@ static void match_report_post(
 	}
 	server_json_object_end(&json);
 	if (!json.failed)
-		web_js_post(WEB_POST_MATCH, server_json_text(&json));
+		match_report_send(server_json_text(&json));
 	server_json_free(&json);
 }
 
@@ -385,7 +390,7 @@ static void match_report_map_wait_update(
 	server_json_string(&json, "map", map_wait.name);
 	server_json_object_end(&json);
 	if (!json.failed)
-		web_js_post(WEB_POST_MATCH, server_json_text(&json));
+		match_report_send(server_json_text(&json));
 	server_json_free(&json);
 	map_wait.name[0] = 0;
 }
@@ -408,7 +413,7 @@ void match_report_update(
 		if (match_report.playing && game_connection() != _game_connection_network_client &&
 			game_connection() != _game_connection_network_server)
 		{
-			web_js_post(WEB_POST_MATCH, "{\"event\":\"left\"}");
+			match_report_send("{\"event\":\"left\"}");
 			csmemset(&match_report, 0, sizeof(match_report));
 		}
 		return;

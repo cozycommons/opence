@@ -47,6 +47,10 @@ short hud_messaging_port_message_count(
 /* port: the message area in this view, or NULL for none (network_chat.c) */
 union rectangle2d const *hud_messaging_port_bounds(
 	void);
+/* port: other players' kill lines (display.kill_feed, game_engine.c) */
+void hud_messaging_port_print_kill(
+	short local_player_index,
+	wchar_t const *message);
 
 void scripted_hud_set_state_message(
 	short message_index);

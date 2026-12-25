@@ -796,6 +796,13 @@ void _rasterizer_decals_draw(
 				case _shader_framebuffer_blend_function_max:
 					pixel_shader.rgb_inputs[0] = 0x08040000;
 					pixel_shader.rgb_inputs[1] = 0x340c0000;
+					/* port: these blend modes use ONE/ONE and mask alpha writes;
+					when alpha test is also off, result.a is unobservable, so
+					clear any alpha_inputs[1] left by an earlier blend mode
+					instead of generating distinct shader variants */
+					if (local_layer != _decal_layer_alpha_tested &&
+						!local_filthy_decal_fog_hack_enabled)
+						pixel_shader.alpha_inputs[1] = 0;
 					break;
 
 				case _shader_framebuffer_blend_function_multiply:
