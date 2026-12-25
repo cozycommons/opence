@@ -693,7 +693,6 @@ static void model_lighting(struct xgpu_text *text, BOOL point_lights, BOOL plasm
 	xgpu_text_append(text, "\treturn clamp(light, 0.0, 1.0);\n}\n");
 }
 
-#ifndef HALO_GLES
 static BOOL inputs_read_r0_alpha(DWORD inputs)
 {
 	int input;
@@ -741,6 +740,7 @@ static void discard_dead_r0_alpha(DWORD *state)
 	}
 }
 
+#ifndef HALO_GLES
 /* A combiner can name t1 in a product it throws away. Only a product
    written out or used in the sum or mux consumes the attenuation. */
 static BOOL combiner_uses_t1(DWORD inputs, DWORD outputs)
@@ -935,8 +935,8 @@ static void alpha_coverage(struct xgpu_text *text, const char *alpha, const char
 
 char *nv2a_pixel_shader_to_glsl(const struct nv2a_pixel_shader_key *key)
 {
-#ifndef HALO_GLES
 	struct nv2a_pixel_shader_key normalized;
+#ifndef HALO_GLES
 	BOOL defer_specular_shadow = FALSE;
 	BOOL share_detail = FALSE;
 	int probe_filter;
@@ -964,19 +964,21 @@ char *nv2a_pixel_shader_to_glsl(const struct nv2a_pixel_shader_key *key)
 		xgpu_text_append(&text, "    atomicAdd(counts[gl_PrimitiveID / 2], 1u);\n}\n");
 		return text.buffer;
 	}
+#endif
 	normalized = *key;
 	/* A diagnostic expression may explicitly inspect an otherwise dead register. */
 	if (!*config_string("debug.gpu_debug_expression"))
 	{
 		discard_dead_r0_alpha(normalized.combiner_state);
+#ifndef HALO_GLES
 		/* Ignore inherited dead alpha writes just as map preparation does. */
 		share_detail = model_detail_supported(&normalized);
 		defer_specular_shadow = can_defer_specular_shadow(&normalized);
 		early_coverage = model_texture_coverage(&normalized);
+#endif
 	}
 	key = &normalized;
 	state = key->combiner_state;
-#endif
 
 	if (combiner_count > 8)
 		combiner_count = 8;

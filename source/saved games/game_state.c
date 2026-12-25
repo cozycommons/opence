@@ -126,6 +126,7 @@ symbols in this file:
 #include "lruv_cache.h"
 #include "memory_pool.h"
 #include "cluster_partitions.h"
+#include "effects/player_effects.h" /* port: player_effect_port_forget_tick */
 #include "cutscene/cinematics.h" /* port: cinematic_port_checkpoint */
 #include "mcc_cache.h" /* port: port/linux/game/mcc_cache.h */
 #include "mcc_checkpoint.h" /* port: port/linux/game/mcc_checkpoint.h */
@@ -211,6 +212,8 @@ static game_state_before_load_proc before_load_procs[] =
 	/* port: (and the inputs their functions were computed from are not
 	theirs: objects.c's object_function_inputs) */
 	object_function_inputs_forget,
+	/* port: (and what the tick's first frame drew of the players' effects) */
+	player_effect_port_forget_tick,
 };
 
 static game_state_after_load_proc after_load_procs[] =
