@@ -58,6 +58,10 @@ NEGATIVE_CONTROLS = {
                                "\tif (value < 0)\n\t\treturn -100.0f;\n"), "weapons"),
     "shotgun-kept-at-range": ("bots_combat.c", ("\t\telse if (distance > 10.0f)\n", "\t\telse if (distance > 99.0f)\n"),
                               "weapons"),
+    "grenade-ignores-allies": ("bots_combat.c", ("return nearest_ally_distance >= 3.5f;", "return 1;"), "grenades"),
+    "retreat-hold-drops-early": ("bots_combat.c", ("(length >= shortest && own_shield >= 0.95f)", "1"), "retreat"),
+    "unstick-never-backs-out": ("bots_combat.c", ("stuck_count >= 2 ? 2.3561945f : 1.5707963f", "1.5707963f"),
+                                "moves"),
 }
 
 SKILL_FUNCTIONS = ("bots_skill",)

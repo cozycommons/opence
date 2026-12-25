@@ -355,6 +355,12 @@ int main(int argc, char **argv)
 			!bots_combat_prenade(_bots_skill_legendary, 1.0f, 21.0f, 1, 0.0f) &&
 			!bots_combat_prenade(_bots_skill_legendary, 1.0f, 10.0f, 0, 0.0f),
 			"a last-seen throw out of its time, distance or grenades");
+		CHECK(bots_combat_grenade_safe(_bots_skill_normal, -1.0f) &&
+			!bots_combat_grenade_safe(_bots_skill_normal, 2.5f) &&
+			bots_combat_grenade_safe(_bots_skill_normal, 4.0f) &&
+			!bots_combat_grenade_safe(_bots_skill_easy, 1.0f) &&
+			bots_combat_grenade_safe(_bots_skill_easy, 2.0f),
+			"grenade teammate safety distance is not 1.5 on easy and 3.5 on normal+");
 		return 0;
 	}
 	/* the confidence; the retreat: never for RECRUIT and EASY, after the
@@ -419,6 +425,14 @@ int main(int argc, char **argv)
 		for (now = 100; now < 140; now++)
 			CHECK(!bots_combat_retreat_step(&state, _bots_skill_heroic, 0.3f, 0.0f, now, 0.0f, &started, &ended),
 				"heroic retreats as its shields pop");
+		/* (out of sight: active retreat holds until shields recharge or 7 s) */
+		bots_combat_retreat_reset(&state);
+		for (now = 100; now <= 112; now++)
+			bots_combat_retreat_step(&state, _bots_skill_normal, 0.05f, 0.0f, now, 0.5f, &started, &ended);
+		CHECK(state.active && bots_combat_retreat_hold(&state, _bots_skill_normal, 0.2f, 160) &&
+			bots_combat_retreat_hold(&state, _bots_skill_normal, 1.0f, 171) &&
+			!bots_combat_retreat_hold(&state, _bots_skill_normal, 1.0f, 172) && !state.active,
+			"retreat hold did not wait for 2 s and full shields");
 		return 0;
 	}
 	/* moving: the charge, the step in, the strafes (jiggles at the top),
@@ -497,6 +511,9 @@ int main(int argc, char **argv)
 		CHECK(bots_combat_high_ground(_bots_skill_legendary, 2.0f) == 4.0f &&
 			bots_combat_high_ground(_bots_skill_legendary, 10.0f) == 6.0f,
 			"legendary's credit is not 2 a unit up to 6");
+		CHECK(bots_combat_unstick_offset(1, 0.7f) > 1.5f && bots_combat_unstick_offset(1, 0.7f) < 1.6f &&
+			bots_combat_unstick_offset(2, 0.2f) < -2.3f && bots_combat_unstick_offset(2, 0.2f) > -2.4f,
+			"unstick offset is not +-90 deg on 1st stuck and +-135 deg on 2nd");
 		return 0;
 	}
 	/* objectives: active hill seek chance and visible carrier / hill target

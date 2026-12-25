@@ -125,6 +125,13 @@ float bots_combat_grenade_lead(short skill);
 sight 0.6 to 3 s ago, the spot 5 to 20 units off; VETERAN half the time,
 LEGENDARY three times in four */
 int bots_combat_prenade(short skill, float seconds_unseen, float distance, int has_grenade, float random);
+/* whether a grenade aimed at a point with the nearest living teammate this
+far away (negative for none) is safe to throw: RECRUIT never throws, EASY
+avoids within 1.5 units, NORMAL and up avoid within 3.5 units */
+int bots_combat_grenade_safe(short skill, float nearest_ally_distance);
+/* the turn offset (radians) from move_direction when stuck: sidestep +-90 deg
+on the first stuck, back away diagonally +-135 deg on repeat stucks */
+float bots_combat_unstick_offset(short stuck_count, float random);
 
 /* ---------- moving in a fight */
 
@@ -153,6 +160,9 @@ void bots_combat_retreat_reset(struct bots_combat_retreat *state);
 are set on the ticks it does */
 int bots_combat_retreat_step(struct bots_combat_retreat *state, short skill, float confidence, float own_shield,
 	long now, float hesitation_random, int *started, int *ended);
+/* while out of sight of enemies, keep an active retreat going until shields
+recharge or the 7 s maximum elapses (0 when retreat is over) */
+int bots_combat_retreat_hold(struct bots_combat_retreat *state, short skill, float own_shield, long now);
 float bots_combat_retreat_threshold(short skill);
 
 /* CLOSING IN (HEROIC and up): it runs in to finish a target it is sure of

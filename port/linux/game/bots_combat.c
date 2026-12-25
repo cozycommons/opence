@@ -321,6 +321,22 @@ int bots_combat_prenade(short skill, float seconds_unseen, float distance, int h
 		random < chance;
 }
 
+int bots_combat_grenade_safe(short skill, float nearest_ally_distance)
+{
+	if (nearest_ally_distance < 0.0f || skill <= _bots_skill_recruit)
+		return 1;
+	if (skill == _bots_skill_easy)
+		return nearest_ally_distance >= 1.5f;
+	return nearest_ally_distance >= 3.5f;
+}
+
+float bots_combat_unstick_offset(short stuck_count, float random)
+{
+	float sign = random < 0.5f ? -1.0f : 1.0f;
+
+	return sign * (stuck_count >= 2 ? 2.3561945f : 1.5707963f);
+}
+
 /* ---------- moving in a fight */
 
 float bots_combat_confidence(float own_shield, float own_body, float target_shield, float target_body,
@@ -393,6 +409,25 @@ int bots_combat_retreat_step(struct bots_combat_retreat *state, short skill, flo
 	state->active = 1;
 	state->started = now;
 	*started = 1;
+	return 1;
+}
+
+int bots_combat_retreat_hold(struct bots_combat_retreat *state, short skill, float own_shield, long now)
+{
+	long shortest = skill >= _bots_skill_heroic ? 3 * TICKS : 2 * TICKS;
+	long length;
+
+	if (!state->active)
+		return 0;
+	length = now - state->started;
+	if (length < 0 || length >= 7 * TICKS || (length >= shortest && own_shield >= 0.95f) ||
+		bots_combat_retreat_threshold(skill) <= 0.0f)
+	{
+		state->active = 0;
+		state->next_allowed = now + 6 * TICKS;
+		state->low_since = -1;
+		return 0;
+	}
 	return 1;
 }
 
