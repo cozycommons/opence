@@ -228,6 +228,43 @@ int main(int argc, char **argv)
 				"level %d zooms again no sooner than the one below", skill + 1);
 		CHECK(!bots_combat_unzoomed_holds_fire(10.0f) && bots_combat_unzoomed_holds_fire(10.5f),
 			"unzoomed, the fire is not held past 10 units");
+		CHECK(!bots_combat_explosive_too_close(_bots_skill_easy, 1.0f) &&
+			bots_combat_explosive_too_close(_bots_skill_normal, 2.5f) &&
+			!bots_combat_explosive_too_close(_bots_skill_legendary, 3.5f),
+			"explosive close-range safety is not normal+ below 3 units");
+		return 0;
+	}
+	/* weapon selection: recruit stays put, easy only drops point-blank
+	explosives, normal+ picks the better or range-appropriate weapon */
+	CASE("weapons")
+	{
+		CHECK(bots_combat_weapon_score(_bots_skill_recruit, 9, 12.0f, 2.0f, 1, 1, 0, 1.0f) == 0.0f &&
+			bots_combat_weapon_score(_bots_skill_recruit, 7, 9.0f, 20.0f, 0, 0, 0, 1.0f) == 0.0f,
+			"recruit proactively scores weapons");
+		CHECK(bots_combat_weapon_score(_bots_skill_easy, 9, 12.0f, 2.0f, 1, 1, 0, 1.0f) < -10.0f &&
+			bots_combat_weapon_score(_bots_skill_easy, 7, 9.0f, 20.0f, 0, 0, 0, 1.0f) == 0.0f,
+			"easy does not limit swaps to point-blank explosives");
+		CHECK(bots_combat_weapon_score(_bots_skill_normal, 7, 9.0f, 0.0f, 0, 0, 0, 1.0f) >
+			bots_combat_weapon_score(_bots_skill_normal, 6, 7.0f, 0.0f, 0, 0, 0, 1.0f) + 0.9f,
+			"normal does not prefer pistol over assault rifle out of combat");
+		CHECK(bots_combat_weapon_score(_bots_skill_normal, 8, 2.0f, 3.0f, 1, 0, 0, 1.0f) >
+			bots_combat_weapon_score(_bots_skill_normal, 7, 9.0f, 3.0f, 1, 0, 0, 1.0f) + 1.5f,
+			"normal does not prefer shotgun up close");
+		CHECK(bots_combat_weapon_score(_bots_skill_normal, 7, 9.0f, 18.0f, 1, 0, 0, 1.0f) >
+			bots_combat_weapon_score(_bots_skill_normal, 8, 2.0f, 18.0f, 1, 0, 0, 1.0f) + 1.5f,
+			"normal does not switch off shotgun at long range");
+		CHECK(bots_combat_weapon_score(_bots_skill_heroic, 6, 7.0f, 3.0f, 1, 0, 0, 1.0f) >
+			bots_combat_weapon_score(_bots_skill_heroic, 8, 18.0f, 3.0f, 1, 0, 1, 1.0f) + 1.5f,
+			"heroic keeps sniper rifle out at point blank");
+		CHECK(bots_combat_weapon_score(_bots_skill_heroic, 8, 18.0f, 20.0f, 1, 0, 1, 1.0f) >
+			bots_combat_weapon_score(_bots_skill_heroic, 7, 9.0f, 20.0f, 1, 0, 0, 1.0f) + 1.5f,
+			"heroic does not prefer sniper rifle at long range");
+		CHECK(bots_combat_weapon_score(_bots_skill_normal, 6, 7.0f, 3.0f, 1, 0, 0, 1.0f) >
+			bots_combat_weapon_score(_bots_skill_normal, 9, 12.0f, 3.0f, 1, 1, 0, 1.0f) + 1.5f,
+			"normal keeps rocket launcher out at point blank");
+		CHECK(bots_combat_weapon_score(_bots_skill_normal, 6, 7.0f, 8.0f, 1, 0, 0, 1.0f) >
+			bots_combat_weapon_score(_bots_skill_normal, 7, 9.0f, 8.0f, 1, 0, 0, 0.0f) + 1.5f,
+			"normal does not swap off an empty magazine to a loaded backup");
 		return 0;
 	}
 	/* blows: RECRUIT at point blank, now and then; HEROIC and up when it
@@ -318,6 +355,12 @@ int main(int argc, char **argv)
 			!bots_combat_prenade(_bots_skill_legendary, 1.0f, 21.0f, 1, 0.0f) &&
 			!bots_combat_prenade(_bots_skill_legendary, 1.0f, 10.0f, 0, 0.0f),
 			"a last-seen throw out of its time, distance or grenades");
+		CHECK(bots_combat_grenade_safe(_bots_skill_normal, -1.0f) &&
+			!bots_combat_grenade_safe(_bots_skill_normal, 2.5f) &&
+			bots_combat_grenade_safe(_bots_skill_normal, 4.0f) &&
+			!bots_combat_grenade_safe(_bots_skill_easy, 1.0f) &&
+			bots_combat_grenade_safe(_bots_skill_easy, 2.0f),
+			"grenade teammate safety distance is not 1.5 on easy and 3.5 on normal+");
 		return 0;
 	}
 	/* the confidence; the retreat: never for RECRUIT and EASY, after the
@@ -382,6 +425,23 @@ int main(int argc, char **argv)
 		for (now = 100; now < 140; now++)
 			CHECK(!bots_combat_retreat_step(&state, _bots_skill_heroic, 0.3f, 0.0f, now, 0.0f, &started, &ended),
 				"heroic retreats as its shields pop");
+		/* (out of sight: active retreat holds until shields recharge or 7 s) */
+		bots_combat_retreat_reset(&state);
+		for (now = 100; now <= 112; now++)
+			bots_combat_retreat_step(&state, _bots_skill_normal, 0.05f, 0.0f, now, 0.5f, &started, &ended);
+		CHECK(state.active && bots_combat_retreat_hold(&state, _bots_skill_normal, 0.2f, 160) &&
+			bots_combat_retreat_hold(&state, _bots_skill_normal, 1.0f, 171) &&
+			!bots_combat_retreat_hold(&state, _bots_skill_normal, 1.0f, 172) && !state.active,
+			"retreat hold did not wait for 2 s and full shields");
+		/* (shields that never come back: 7 s, then none for 6 s) */
+		bots_combat_retreat_reset(&state);
+		for (now = 100; now <= 112; now++)
+			bots_combat_retreat_step(&state, _bots_skill_normal, 0.05f, 0.0f, now, 0.5f, &started, &ended);
+		now = state.started + 7 * 30;
+		CHECK(state.active && bots_combat_retreat_hold(&state, _bots_skill_normal, 0.0f, now - 1) &&
+			!bots_combat_retreat_hold(&state, _bots_skill_normal, 0.0f, now) && !state.active,
+			"retreat hold does not end after 7 s");
+		CHECK(state.next_allowed == now + 6 * 30, "a retreat held to its end may start again at once");
 		return 0;
 	}
 	/* moving: the charge, the step in, the strafes (jiggles at the top),
@@ -460,6 +520,33 @@ int main(int argc, char **argv)
 		CHECK(bots_combat_high_ground(_bots_skill_legendary, 2.0f) == 4.0f &&
 			bots_combat_high_ground(_bots_skill_legendary, 10.0f) == 6.0f,
 			"legendary's credit is not 2 a unit up to 6");
+		CHECK(bots_combat_unstick_offset(1, 0.7f) > 1.5f && bots_combat_unstick_offset(1, 0.7f) < 1.6f &&
+			bots_combat_unstick_offset(2, 0.2f) < -2.3f && bots_combat_unstick_offset(2, 0.2f) > -2.4f,
+			"unstick offset is not +-90 deg on 1st stuck and +-135 deg on 2nd");
+		return 0;
+	}
+	/* objectives: active hill seek chance and visible carrier / hill target
+	priority scale with skill, keeping recruit easy */
+	CASE("objectives")
+	{
+		CHECK(bots_combat_king_seek_chance(_bots_skill_recruit) == 0.6f &&
+			bots_combat_king_seek_chance(_bots_skill_easy) == 0.75f &&
+			bots_combat_king_seek_chance(_bots_skill_normal) == 0.9f &&
+			bots_combat_king_seek_chance(_bots_skill_legendary) == 0.9f,
+			"king seek chances do not scale from recruit to normal+");
+		CHECK(bots_combat_objective_target_bonus(_bots_skill_recruit, 1, 1) == 0.0f,
+			"recruit prioritizes objective targets");
+		CHECK(bots_combat_objective_target_bonus(_bots_skill_easy, 1, 0) == 6.0f &&
+			bots_combat_objective_target_bonus(_bots_skill_easy, 0, 1) == 3.0f &&
+			bots_combat_objective_target_bonus(_bots_skill_easy, 0, 0) == 0.0f,
+			"easy objective target bonuses are not 6/3/0");
+		for (skill = _bots_skill_normal; skill < NUMBER_OF_BOTS_SKILLS; skill++)
+		{
+			CHECK(bots_combat_objective_target_bonus(skill, 1, 0) == 12.0f &&
+				bots_combat_objective_target_bonus(skill, 0, 1) == 6.0f &&
+				bots_combat_objective_target_bonus(skill, 0, 0) == 0.0f,
+				"level %d objective target bonuses are not 12/6/0", skill);
+		}
 		return 0;
 	}
 	fprintf(stderr, "unknown case: %s\n", case_name);

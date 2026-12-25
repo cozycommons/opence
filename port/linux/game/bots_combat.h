@@ -76,6 +76,15 @@ VETERAN 0.25 to 0.35, LEGENDARY 0.15 to 0.22), holding its fire meanwhile past
 int bots_combat_zooms(short skill, float distance);
 long bots_combat_rescope_ticks(short skill, float random);
 int bots_combat_unzoomed_holds_fire(float distance);
+/* EXPLOSIVE SAFETY (NORMAL and up): hold fire on a rocket or fuel rod below
+3 units so the bot does not kill itself at point blank */
+int bots_combat_explosive_too_close(short skill, float distance);
+/* WEAPON CHOICE: how suitable a carried weapon is right now (higher wins).
+RECRUIT never switches proactively (0); EASY only switches off an explosive
+at point blank (< 4.5 units); NORMAL and up score value, range fit, sniper/
+shotgun distance, point-blank explosives and an empty magazine */
+float bots_combat_weapon_score(short skill, short value, float weapon_range, float distance, int fighting,
+	int explosive, int sniper, float loaded);
 
 /* ---------- blows */
 
@@ -116,6 +125,13 @@ float bots_combat_grenade_lead(short skill);
 sight 0.6 to 3 s ago, the spot 5 to 20 units off; VETERAN half the time,
 LEGENDARY three times in four */
 int bots_combat_prenade(short skill, float seconds_unseen, float distance, int has_grenade, float random);
+/* whether a grenade aimed at a point with the nearest living teammate this
+far away (negative for none) is safe to throw: RECRUIT never throws, EASY
+avoids within 1.5 units, NORMAL and up avoid within 3.5 units */
+int bots_combat_grenade_safe(short skill, float nearest_ally_distance);
+/* the turn offset (radians) from move_direction when stuck: sidestep +-90 deg
+on the first stuck, back away diagonally +-135 deg on repeat stucks */
+float bots_combat_unstick_offset(short stuck_count, float random);
 
 /* ---------- moving in a fight */
 
@@ -144,6 +160,9 @@ void bots_combat_retreat_reset(struct bots_combat_retreat *state);
 are set on the ticks it does */
 int bots_combat_retreat_step(struct bots_combat_retreat *state, short skill, float confidence, float own_shield,
 	long now, float hesitation_random, int *started, int *ended);
+/* while out of sight of enemies, keep an active retreat going until shields
+recharge or the 7 s maximum elapses (0 when retreat is over) */
+int bots_combat_retreat_hold(struct bots_combat_retreat *state, short skill, float own_shield, long now);
 float bots_combat_retreat_threshold(short skill);
 
 /* CLOSING IN (HEROIC and up): it runs in to finish a target it is sure of
@@ -180,7 +199,7 @@ struct bots_combat_crouch
 float bots_combat_crouch_chance(short skill);
 int bots_combat_crouch_step(struct bots_combat_crouch *state, short skill, long now, float random);
 
-/* ---------- roaming */
+/* ---------- roaming and objectives */
 
 /* the chance a roam goes towards an enemy rather than anywhere: RECRUIT 0.2,
 the others 0.65 (bots.c's) */
@@ -189,5 +208,12 @@ float bots_combat_hunt_chance(short skill);
 distance) for its height above the enemy hunted (or the bot): VETERAN 1.5 a
 unit up to 4.5, LEGENDARY 2 a unit up to 6; none below */
 float bots_combat_high_ground(short skill, float height_above);
+/* the chance a bot in King of the Hill heads for an active hill rather than
+roaming elsewhere: RECRUIT 0.6, EASY 0.75, NORMAL and up 0.9 */
+float bots_combat_king_seek_chance(short skill);
+/* target score credit (units of distance) for a visible enemy carrying a
+flag/ball or standing on the active hill: none on RECRUIT, half on EASY,
+full (12 for carrier, 6 for hill) from NORMAL up */
+float bots_combat_objective_target_bonus(short skill, int has_flag, int on_hill);
 
 #endif

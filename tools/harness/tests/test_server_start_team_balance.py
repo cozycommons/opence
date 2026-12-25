@@ -1,6 +1,6 @@
 """The teams a team game starts with when players are held for a map download (network_server_manager.c): the players
 who start are evened as the lobby's are, by the gametype's auto team balance, before the settings go out; with nobody
-held, the balance off or no teams, nobody is moved."""
+held, the balance off or no teams, nobody is moved. A machine with no player yet is not told to load."""
 import sys
 from pathlib import Path
 
@@ -9,7 +9,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from harness import CHECK_FAILED, build, constant, function, mutated, read, run  # noqa: E402
 
-CASES = ['held-team-evened', 'held-odd-within-one', 'held-balance-off', 'nobody-held', 'no-teams']
+CASES = ['held-team-evened', 'held-odd-within-one', 'held-balance-off', 'nobody-held', 'no-teams', 'no-player-not-told']
 FUNCTIONS = ('network_game_server_hold_map_fetcher_players', 'network_game_server_balance_teams_step',
              'network_game_server_restore_held_players', 'network_game_server_discard_held_players',
              'network_game_server_start_network_game')
@@ -25,6 +25,10 @@ NEGATIVE_CONTROLS = {
                                'network_game_server_balance_teams_step', 'held-balance-off'),
     'balance-ignores-teams': (('!server->game.variant.universal_variant.teams || ', ''),
                               'network_game_server_balance_teams_step', 'no-teams'),
+    'no-player-told': (('!network_game_server_machine_has_players(server, machine->machine_index)', '0'),
+                       'network_game_server_start_network_game', 'no-player-not-told'),
+    'server-left-out': (('!network_game_server_client_machine_is_local(server, machine) &&', ''),
+                        'network_game_server_start_network_game', 'no-player-not-told'),
 }
 
 

@@ -12,8 +12,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from harness import CHECK_FAILED, build, function, mutated, read, run, structure  # noqa: E402
 
-CASES = ["levels-kept", "levels-ordered", "settings", "reaction", "aim", "firing", "melee", "grenades", "retreat",
-         "moves"]
+CASES = ["levels-kept", "levels-ordered", "settings", "reaction", "aim", "firing", "weapons", "melee", "grenades",
+         "retreat", "moves", "objectives"]
 
 # a fault in bots.c (the table, the settings) or bots_combat.c (the rules), and the case that must catch it
 NEGATIVE_CONTROLS = {
@@ -45,6 +45,25 @@ NEGATIVE_CONTROLS = {
     "crouches-without-a-wait": ("bots_combat.c", ("if (now < state->next || random >= chance / TICKS)",
                                                   "if (random >= chance / TICKS)"), "moves"),
     "low-ground-credited": ("bots_combat.c", ("\tif (height_above <= 0.0f)\n\t\treturn 0.0f;\n", ""), "moves"),
+    "recruit-objective-bonus": ("bots_combat.c",
+                                ("float bonus = has_flag ? 12.0f : on_hill ? 6.0f : 0.0f;\n\n"
+                                 "\tif (skill <= _bots_skill_recruit)\n\t\treturn 0.0f;\n",
+                                 "float bonus = has_flag ? 12.0f : on_hill ? 6.0f : 0.0f;\n\n"), "objectives"),
+    "king-seek-flat": ("bots_combat.c", ("\tif (skill <= _bots_skill_recruit)\n\t\treturn 0.6f;\n", ""), "objectives"),
+    "explosive-fires-point-blank": ("bots_combat.c", ("return skill >= _bots_skill_normal && distance < 3.0f;",
+                                                      "return 0;"), "firing"),
+    "recruit-swaps-weapons": ("bots_combat.c",
+                              ("\tif (value < 0)\n\t\treturn -100.0f;\n"
+                               "\tif (skill <= _bots_skill_recruit)\n\t\treturn 0.0f;\n",
+                               "\tif (value < 0)\n\t\treturn -100.0f;\n"), "weapons"),
+    "shotgun-kept-at-range": ("bots_combat.c", ("\t\telse if (distance > 10.0f)\n", "\t\telse if (distance > 99.0f)\n"),
+                              "weapons"),
+    "grenade-ignores-allies": ("bots_combat.c", ("return nearest_ally_distance >= 3.5f;", "return 1;"), "grenades"),
+    "retreat-hold-drops-early": ("bots_combat.c", ("(length >= shortest && own_shield >= 0.95f)", "1"), "retreat"),
+    "retreat-hold-without-an-end": ("bots_combat.c", ("length >= 7 * TICKS || (length >= shortest && own_shield",
+                                                      "(length >= shortest && own_shield"), "retreat"),
+    "unstick-never-backs-out": ("bots_combat.c", ("stuck_count >= 2 ? 2.3561945f : 1.5707963f", "1.5707963f"),
+                                "moves"),
 }
 
 SKILL_FUNCTIONS = ("bots_skill",)

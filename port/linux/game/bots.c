@@ -77,6 +77,7 @@ and each bot's kills and deaths; debug.bot_trace logs each bot's state.
 #include "cseries.h"
 #include "game/game.h"
 #include "game/game_engine.h"
+#include "game/game_engine_king.h"
 #include "game/players.h"
 #include "game/player_queues_new.h"
 #include "objects/objects.h"
@@ -101,6 +102,9 @@ and each bot's kills and deaths; debug.bot_trace logs each bot's state.
 
 #include "bots.h"
 #include "bots_combat.h"
+#include "bots_links.h"
+#include "game_modes.h"
+#include "headhunter.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -130,6 +134,25 @@ int halo_server_mode(void);
 #define BOTS_PATHFINDING_WALKABLE_BIT 6
 /* the items a bot remembers it found no way to, at once */
 #define BOTS_UNREACHABLE_ITEMS 8
+/* the most active hills King of the Hill tracks as nav-point goals (0..4) */
+#define BOTS_MAX_KING_HILLS 5
+/* the ball's carrier strikes at an enemy nearer than this, and goes on its
+way with one further off */
+#define BOTS_BALL_FIGHT_DISTANCE 3.0f
+/* a bot stuck again this soon after it backed out is stuck in the same place */
+#define BOTS_STUCK_AGAIN_TICKS (3 * TICKS_PER_SECOND)
+
+/* a bot on its way to an objective goes on, firing, with the enemy further
+off than this; where there is one it goes to a weapon this near only */
+#define BOTS_OBJECTIVE_FIGHT_DISTANCE 4.0f
+#define BOTS_OBJECTIVE_ITEM_DISTANCE 4.0f
+/* the longest a bot is at a link: a jump's run and flight, a teleporter */
+#define BOTS_LINK_TICKS (3 * TICKS_PER_SECOND)
+/* it turns to the way it jumps, at most this much a tick (degrees): a player
+runs fastest forwards, and a wide gap takes all of it; it draws its legs up
+this near the ledge */
+#define BOTS_LINK_TURN 30.0f
+#define BOTS_LINK_TUCK_DISTANCE 0.6f
 
 /* where a bot is going */
 enum
@@ -139,6 +162,8 @@ enum
 	_bots_goal_roam,
 	/* a better weapon to pick up */
 	_bots_goal_item,
+	/* a gametype objective (flag stand, dropped flag, active hill) */
+	_bots_goal_objective,
 };
 
 /* the fight's counts in halo.log's minute line */
@@ -276,6 +301,8 @@ struct bots_bot
 	real_point3d goal_point;
 	long goal_surface_index;
 	long goal_tick;
+	/* when it last looked where its objective is (a flag or ball moves) */
+	long objective_tick;
 	short roam_index;
 	/* the roaming place is towards an enemy (looked at again sooner) */
 	boolean hunting;
@@ -299,6 +326,11 @@ struct bots_bot
 	long climb_until_tick;
 	long climb_start_tick;
 	real climb_best_distance;
+	/* the link its path leads to (bots_links.c), NONE when it leads to the
+	goal; while it takes it, until when, and when it jumped */
+	long link_index;
+	long link_until_tick;
+	long link_jump_tick;
 	/* where it was last tick (a teleporter's jump) */
 	real_point3d last_position;
 	/* an item it found no way to (on a ledge), not fetched again until then */
@@ -320,6 +352,7 @@ struct bots_bot
 	long grenade_tick;
 	long melee_tick;
 	long item_check_tick;
+	long weapon_switch_tick;
 
 	/* the buttons held last tick (a press is a tick held, then released) */
 	unsigned long previous_control_flags;
@@ -364,6 +397,9 @@ static struct
 	after three */
 	long stuck_events;
 	long stuck_giveups;
+	/* the links taken, and those that did not get there */
+	long links_taken;
+	long links_missed;
 	long last_report_tick;
 } bots_globals;
 
@@ -384,6 +420,8 @@ static struct
 	boolean scan_done;
 	long roofed_count;
 	long scan_ticks;
+	/* the links between the pieces of the floor are all found */
+	boolean links_done;
 } bots_paths;
 
 /* ---------- settings */
@@ -520,6 +558,14 @@ static long bots_surface_below(real_point3d const *point, real_point3d *ground)
 	return NONE;
 }
 
+/* the surface a biped stands on, NONE in the air */
+static long bots_unit_support_surface(long unit_index)
+{
+	struct biped_datum *biped = biped_try_and_get(unit_index);
+
+	return biped ? biped->biped.support_surface_index : NONE;
+}
+
 /* the surface a unit stands on (a biped's support surface), and its point */
 static long bots_unit_surface(long unit_index, real_point3d *point)
 {
@@ -542,30 +588,47 @@ static long bots_current_weapon(struct unit_datum *unit)
 	return unit->unit.weapon_object_indices[unit->unit.current_weapon_index];
 }
 
-/* whether a weapon has no rounds left (one with magazines) */
-static boolean bots_weapon_empty(long weapon_index)
+/* the weapon's magazine, NULL for one that runs on a battery (the plasma
+rifle and pistol have a magazine that holds no rounds: weapon_can_be_fired) */
+static struct weapon_magazine_definition *bots_weapon_magazine(struct weapon_datum *weapon)
 {
-	struct weapon_datum *weapon = weapon_get(weapon_index);
-	struct weapon_definition *definition = weapon_definition_get(weapon->definition_index);
-
-	if (definition->weapon.magazines.count <= 0)
-		return FALSE;
-	return weapon->weapon.magazines[0].rounds_loaded + weapon->weapon.magazines[0].rounds_total <= 0;
-}
-
-/* how full the weapon's magazine is, 0 to 1 (1 for one without) */
-static real bots_weapon_loaded(long weapon_index)
-{
-	struct weapon_datum *weapon = weapon_get(weapon_index);
 	struct weapon_definition *definition = weapon_definition_get(weapon->definition_index);
 	struct weapon_magazine_definition *magazine;
 
 	if (definition->weapon.magazines.count <= 0)
-		return 1.0f;
+		return NULL;
 	magazine = TAG_BLOCK_GET_ELEMENT(&definition->weapon.magazines, 0, struct weapon_magazine_definition);
-	if (magazine->rounds_loaded_maximum <= 0)
-		return 1.0f;
+	return magazine->rounds_loaded_maximum > 0 ? magazine : NULL;
+}
+
+/* whether a weapon has no rounds, or no battery, left */
+static boolean bots_weapon_empty(long weapon_index)
+{
+	struct weapon_datum *weapon = weapon_get(weapon_index);
+
+	if (!bots_weapon_magazine(weapon))
+		return weapon->weapon.age >= 1.0f;
+	return weapon->weapon.magazines[0].rounds_loaded + weapon->weapon.magazines[0].rounds_total <= 0;
+}
+
+/* how full the weapon's magazine or battery is, 0 to 1 */
+static real bots_weapon_loaded(long weapon_index)
+{
+	struct weapon_datum *weapon = weapon_get(weapon_index);
+	struct weapon_magazine_definition *magazine = bots_weapon_magazine(weapon);
+
+	if (!magazine)
+		return PIN(1.0f - weapon->weapon.age, 0.0f, 1.0f);
 	return (real)weapon->weapon.magazines[0].rounds_loaded / (real)magazine->rounds_loaded_maximum;
+}
+
+/* whether a magazine weapon has reserve rounds and is below threshold full */
+static boolean bots_weapon_can_reload(long weapon_index, real threshold)
+{
+	struct weapon_datum *weapon = weapon_get(weapon_index);
+
+	return bots_weapon_magazine(weapon) && weapon->weapon.magazines[0].rounds_total > 0 &&
+		bots_weapon_loaded(weapon_index) < threshold;
 }
 
 /* the speed of the weapon's projectile (world units a tick; 0 for one
@@ -694,6 +757,7 @@ struct bots_weapon_kind
 	boolean precision;
 	boolean sniper;
 	boolean blooms;
+	boolean explosive;
 };
 
 static struct
@@ -722,6 +786,11 @@ static struct bots_weapon_kind const *bots_weapon_kind(long definition_index)
 	kind->range = bots_weapon_range_compute(definition_index);
 	kind->projectile_speed = bots_projectile_speed_compute(definition_index);
 	bots_weapon_aim_compute(definition_index, &kind->precision, &kind->sniper, &kind->blooms);
+	{
+		char const *name = tag_get_name(definition_index);
+
+		kind->explosive = name && (strstr(name, "rocket") || strstr(name, "fuel rod") || strstr(name, "plasma_cannon"));
+	}
 	return kind;
 }
 
@@ -742,6 +811,9 @@ static short bots_weapon_tap_ticks(long weapon_index)
 
 static real bots_weapon_range(long weapon_index)
 {
+	/* (a flag, a ball or a zombie's skull only strikes) */
+	if (weapon_index != NONE && weapon_is_flag(weapon_index))
+		return 0.9f;
 	return weapon_index != NONE ? bots_weapon_kind(weapon_get(weapon_index)->definition_index)->range : 6.0f;
 }
 
@@ -787,7 +859,12 @@ static long bots_find_item(struct bots_bot *bot, struct unit_datum *unit, real_p
 	long best_index = NONE;
 	real best_score = REAL_MAX;
 	long current = bots_current_weapon(unit);
-	short current_value = current != NONE ? bots_weapon_value(weapon_get(current)->definition_index) : 0;
+	short current_value;
+
+	/* (carrying a flag or oddball: never detour to swap for a ground weapon) */
+	if (current != NONE && weapon_is_flag(current))
+		return NONE;
+	current_value = current != NONE ? bots_weapon_value(weapon_get(current)->definition_index) : 0;
 
 	object_iterator_new(&iterator, _object_mask_weapon | FLAG(_object_type_equipment), 0);
 	while (object_iterator_next(&iterator))
@@ -871,6 +948,7 @@ static void bots_paths_release(void)
 	if (bots_paths.walkable)
 		free(bots_paths.walkable);
 	csmemset(&bots_paths, 0, sizeof(bots_paths));
+	bots_links_dispose();
 }
 
 /* the surface's corners (at most BOTS_SURFACE_CORNERS), from its ring of
@@ -1103,6 +1181,54 @@ static void bots_paths_scan(void)
 			bots_paths.roofed_count++;
 		}
 	}
+}
+
+/* the level's teleporters, as the game takes a player through them
+(game_engine_update_teleporter): each source to the first target of its
+number */
+static void bots_paths_link_teleporters(void)
+{
+	struct scenario *scenario = global_scenario_get();
+	long index, other;
+
+	for (index = 0; scenario && index < scenario->netgame_flags.count; index++)
+	{
+		struct scenario_netgame_flag *source =
+			TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, index, struct scenario_netgame_flag);
+
+		if (source->type != _netgame_flag_teleporter_source)
+			continue;
+		for (other = 0; other < scenario->netgame_flags.count; other++)
+		{
+			struct scenario_netgame_flag *target =
+				TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, other, struct scenario_netgame_flag);
+			real_point3d from, to;
+			long from_surface_index, to_surface_index;
+
+			if (target->type != _netgame_flag_teleporter_target || target->team_index != source->team_index)
+				continue;
+			from_surface_index = bots_surface_below(&source->position, &from);
+			to_surface_index = bots_surface_below(&target->position, &to);
+			bots_links_add_teleporter(&from, from_surface_index, &to, to_surface_index);
+			break;
+		}
+	}
+}
+
+/* the links between the pieces of the floor, a part a tick once its closed
+surfaces are known */
+static void bots_paths_find_links(void)
+{
+	if (bots_paths.links_done || !bots_paths.scan_done)
+		return;
+	if (!bots_links_find(TAG_BLOCK_GET_ELEMENT(&bots_paths.structure.collision_bsp, 0, struct collision_bsp),
+		bots_paths.walkable, bots_paths.structure.pathfinding_surfaces.count))
+	{
+		return;
+	}
+	bots_paths_link_teleporters();
+	bots_paths.links_done = TRUE;
+	platform_log("bots: %ld ways between the pieces of the floor (tick %ld)", bots_links_count(), game_time_get());
 }
 
 static boolean bots_paths_learned(long object_index)
@@ -1339,6 +1465,8 @@ void bots_initialize_for_new_map(void)
 	bots_globals.search_unsmoothed = 0;
 	bots_globals.stuck_events = 0;
 	bots_globals.stuck_giveups = 0;
+	bots_globals.links_taken = 0;
+	bots_globals.links_missed = 0;
 	csmemset(bots_globals.combat_counts, 0, sizeof(bots_globals.combat_counts));
 	/* (the first line a minute into the game) */
 	bots_globals.last_report_tick = 0;
@@ -1511,8 +1639,9 @@ static void bots_search(struct bots_bot *bot, long unit_index)
 	struct path_state *state;
 	struct path_input input;
 	struct path_result path;
-	real_point3d start;
-	long start_surface_index;
+	real_point3d start, goal_point = bot->goal_point;
+	long start_surface_index, goal_surface_index = bot->goal_surface_index;
+	struct bots_link *link;
 	boolean reached;
 
 	if (bots_globals.tick_searches >= BOTS_SEARCHES_A_TICK || bot->goal_surface_index == NONE)
@@ -1538,6 +1667,14 @@ static void bots_search(struct bots_bot *bot, long unit_index)
 		bot->path_tick = game_time_get();
 		return;
 	}
+	/* (a goal on another piece of the floor: to the way over to it first) */
+	bot->link_index = bots_links_route(start_surface_index, &start, bot->goal_surface_index, &bot->goal_point);
+	link = bots_links_get(bot->link_index);
+	if (link)
+	{
+		goal_point = link->run;
+		goal_surface_index = link->run_surface_index;
+	}
 	bots_globals.tick_searches++;
 	bots_globals.searches++;
 	bot->searches++;
@@ -1550,15 +1687,17 @@ static void bots_search(struct bots_bot *bot, long unit_index)
 	/* (a path to as near the goal as the search reaches: a long way across a
 	large level is more surfaces than a search holds, and the bot searches
 	again from there) */
-	path_state_destination(state, &bot->goal_point, bot->goal_surface_index, 1000.0f);
+	path_state_destination(state, &goal_point, goal_surface_index, 1000.0f);
 	path_state_find(state);
-	reached = state->node_count > 0 && path_node_from_hash_table(state, bot->goal_surface_index) != NONE;
+	reached = state->node_count > 0 && path_node_from_hash_table(state, goal_surface_index) != NONE;
+	if (!reached)
+		bot->link_index = NONE;
 	if (state->node_count >= PATH_NODE_LIST_SIZE)
 		bots_globals.search_overflows++;
 	if (!reached)
 		bots_globals.search_partials++;
 	csmemset(&path, 0, sizeof(path));
-	if (bots_search_build(state, &start, &bot->goal_point, &path))
+	if (bots_search_build(state, &start, &goal_point, &path))
 	{
 		if (bots_path_stalls(&path, &start) && bots_path_unsmoothed(state, &start, &path))
 			bots_globals.search_unsmoothed++;
@@ -1681,7 +1820,9 @@ static boolean bots_target_score(struct bots_bot *bot, struct player_datum *play
 	}
 	candidate->player_index = player_index;
 	candidate->unit_index = other->unit_index;
-	candidate->score = distance + bearing * 4.0f - (player_index == bot->target_player_index ? 6.0f : 0.0f);
+	candidate->score = distance + bearing * 4.0f - (player_index == bot->target_player_index ? 6.0f : 0.0f) -
+		bots_combat_objective_target_bonus(bots_globals.skill, game_engine_player_has_flag(player_index),
+			game_engine && game_engine->type == game_engine_king && game_engine_king_player_on_hill(player_index));
 	return TRUE;
 }
 
@@ -1755,10 +1896,12 @@ static long bots_find_target(struct bots_bot *bot, struct player_datum *player, 
 
 static void bots_set_goal(struct bots_bot *bot, short kind, real_point3d const *point, long surface_index)
 {
-	/* (the same goal, near enough: the path stands) */
+	/* (the same goal, near enough: the path stands, and the goal is chosen
+	anew: one past its time would be chosen again every tick) */
 	if (bot->goal_kind == kind && bot->goal_surface_index == surface_index &&
 		bots_distance3d(&bot->goal_point, point) < 1.5f)
 	{
+		bot->goal_tick = game_time_get();
 		return;
 	}
 	bot->goal_kind = kind;
@@ -1799,9 +1942,314 @@ static short bots_roam_higher(struct bots_bot *bot, real_point3d const *position
 	return best;
 }
 
-/* the next place to roam to: most often towards an enemy (the roaming place
-nearest a living enemy, as a player knows where the other team's base is
-and reads the motion tracker), else anywhere */
+/* whether the player currently holds a flag or oddball skull */
+static boolean bots_unit_carrying_flag(struct player_datum *player)
+{
+	long held;
+
+	if (!player || player->unit_index == NONE)
+		return FALSE;
+	held = bots_current_weapon(unit_get(player->unit_index));
+	return held != NONE && weapon_is_flag(held);
+}
+
+/* where the one who carries the team's flag takes it: the game's own capture
+nav point; FALSE while no one carries it */
+static boolean bots_ctf_taken_to(short flag_team, real_point3d *point)
+{
+	if (!game_engine_get_goal_in_use((short)(flag_team + 2)))
+		return FALSE;
+	game_engine_get_goal_position(point, (short)(flag_team + 2));
+	/* (ctf_engine_weapon_update adds +0.5 Y and set_goal adds +0.63 Z) */
+	point->y -= 0.5f;
+	point->z -= 0.63f;
+	return TRUE;
+}
+
+/* the point a CTF flag carrier must reach to score: the game's own capture
+nav-point goal first (covers standard, Assault and Single-Flag), falling back
+to the scenario flag stand on the pickup tick before the goal updates */
+static boolean bots_ctf_capture_point(struct player_datum *player, real_point3d *point)
+{
+	struct scenario *scenario;
+	short enemy_team, stand_team;
+	long fi;
+
+	if (!player || player->team_index < 0 || player->team_index >= 2)
+		return FALSE;
+	enemy_team = (short)((player->team_index + 1) % 2);
+	if (bots_ctf_taken_to(enemy_team, point))
+		return TRUE;
+	scenario = global_scenario_get();
+	if (!scenario)
+		return FALSE;
+	stand_team = game_engine_get_variant()->game_engine_variant.ctf.assault ? enemy_team : (short)player->team_index;
+	for (fi = 0; fi < scenario->netgame_flags.count; fi++)
+	{
+		struct scenario_netgame_flag *f =
+			TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, fi, struct scenario_netgame_flag);
+
+		if (f->type == _netgame_flag_ctf_flag && f->team_index == stand_team)
+		{
+			*point = f->position;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* our own team's flag dropped away from its stand and visibly in sight (when
+touch-return is enabled): a player sees it on the ground and walks over it */
+static boolean bots_ctf_visible_dropped_own_flag(struct player_datum *player, real_point3d *point)
+{
+	struct scenario *scenario = global_scenario_get();
+	struct object_iterator oit;
+	real_point3d stand = { 0.0f, 0.0f, 0.0f };
+	real_point3d eye;
+	boolean have_stand = FALSE;
+	short stand_team;
+	long fi;
+
+	if (!player || player->unit_index == NONE || player->team_index < 0 || player->team_index >= 2 ||
+		game_engine_get_variant()->game_engine_variant.ctf.flag_must_reset)
+	{
+		return FALSE;
+	}
+	stand_team = game_engine_get_variant()->game_engine_variant.ctf.assault ?
+		(short)((player->team_index + 1) % 2) : (short)player->team_index;
+	for (fi = 0; scenario && fi < scenario->netgame_flags.count; fi++)
+	{
+		struct scenario_netgame_flag *f =
+			TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, fi, struct scenario_netgame_flag);
+
+		if (f->type == _netgame_flag_ctf_flag && f->team_index == stand_team)
+		{
+			stand = f->position;
+			have_stand = TRUE;
+			break;
+		}
+	}
+	unit_get_head_position(player->unit_index, &eye);
+	object_iterator_new(&oit, _object_mask_weapon, 0);
+	while (object_iterator_next(&oit))
+	{
+		struct object_datum *obj = object_get(oit.index);
+		real_point3d flag_pos;
+
+		if (!weapon_is_flag(oit.index) || obj->object.owner_team_index != player->team_index ||
+			obj->object.parent_object_index != NONE ||
+			!TEST_FLAG(obj->object.flags, _object_connected_to_map_bit))
+		{
+			continue;
+		}
+		flag_pos = obj->object.position;
+		if (have_stand && bots_distance2d(&flag_pos, &stand) < 1.5f)
+			continue;
+		if (bots_distance3d(&eye, &flag_pos) > bots_skills[bots_globals.skill].sight_distance)
+			continue;
+		flag_pos.z += 0.4f;
+		if (!bots_line_of_sight(player->unit_index, &eye, &flag_pos, NONE))
+			continue;
+		*point = obj->object.position;
+		return TRUE;
+	}
+	return FALSE;
+}
+
+/* the active King of the Hill center nearest the bot, read from the game's
+own nav-point goals (0..4 for Multi-Hill); FALSE if none is active */
+static boolean bots_king_active_hill(real_point3d const *position, real_point3d *point)
+{
+	short goal_index;
+	boolean found = FALSE;
+	real best_distance = REAL_MAX;
+
+	for (goal_index = 0; goal_index < BOTS_MAX_KING_HILLS; goal_index++)
+	{
+		real_point3d candidate;
+		real distance;
+
+		if (!game_engine_get_goal_in_use(goal_index))
+			continue;
+		game_engine_get_goal_position(&candidate, goal_index);
+		candidate.z -= 0.63f;
+		distance = bots_distance3d(position, &candidate);
+		if (distance < best_distance)
+		{
+			best_distance = distance;
+			*point = candidate;
+			found = TRUE;
+		}
+	}
+	return found;
+}
+
+/* where a CTF player without a flag goes for the enemy's: the game's own nav
+point (its stand, where it was dropped, or the friend who carries it), or
+with Single Flag the stand to defend; FALSE if there is none. While the
+enemy carries the team's own flag, where they take it: with Single Flag all
+of them, and half of them while a friend has the enemy's */
+static boolean bots_ctf_flag_point(struct player_datum *player, real_point3d *point)
+{
+	struct scenario *scenario = global_scenario_get();
+	short enemy_team = (short)((player->team_index + 1) % 2);
+	short stand_team;
+	long fi;
+	real_point3d taken_to;
+	boolean taken = bots_ctf_taken_to((short)player->team_index, &taken_to);
+
+	/* (machine indices alternate between the teams: a pair of them a half) */
+	if (taken && (!game_engine_get_goal_in_use(enemy_team) ||
+		(game_engine_get_goal_in_use((short)(enemy_team + 2)) && TEST_FLAG(player->network_player_data.machine_index, 1))))
+	{
+		*point = taken_to;
+		return TRUE;
+	}
+	if (game_engine_get_goal_in_use(enemy_team))
+	{
+		game_engine_get_goal_position(point, enemy_team);
+		point->z -= 0.63f;
+		return TRUE;
+	}
+	if (!scenario || !game_engine_get_goal_in_use((short)player->team_index))
+		return FALSE;
+	stand_team = game_engine_get_variant()->game_engine_variant.ctf.assault ? enemy_team : (short)player->team_index;
+	for (fi = 0; fi < scenario->netgame_flags.count; fi++)
+	{
+		struct scenario_netgame_flag *f =
+			TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, fi, struct scenario_netgame_flag);
+
+		if (f->type == _netgame_flag_ctf_flag && f->team_index == stand_team)
+		{
+			*point = f->position;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* whether a friend holds the ball */
+static boolean bots_ball_with_friend(struct player_datum *player, long ball_index)
+{
+	struct data_iterator iterator;
+	struct player_datum *other;
+
+	if (!game_engine_has_teams())
+		return FALSE;
+	data_iterator_new(&iterator, player_data);
+	while ((other = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		if (other != player && other->unit_index != NONE && other->team_index == player->team_index &&
+			bots_current_weapon(unit_get(other->unit_index)) == ball_index)
+		{
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* the nearest ball (Headhunter: skull), on the ground or carried, one a
+friend holds only if there is no other; FALSE if there is none */
+static boolean bots_oddball_point(struct player_datum *player, real_point3d *point)
+{
+	struct object_iterator iterator;
+	real_point3d position = object_get(player->unit_index)->object.position;
+	real best_distance = REAL_MAX;
+
+	object_iterator_new(&iterator, _object_mask_weapon, 0);
+	while (object_iterator_next(&iterator))
+	{
+		real_point3d ball;
+		real distance;
+
+		if (!weapon_is_flag(iterator.index))
+			continue;
+		item_get_position_even_if_in_inventory(iterator.index, &ball);
+		distance = bots_distance3d(&ball, &position);
+		if (bots_ball_with_friend(player, iterator.index))
+			distance += 1000.0f;
+		if (distance < best_distance)
+		{
+			best_distance = distance;
+			*point = ball;
+		}
+	}
+	return best_distance < REAL_MAX;
+}
+
+/* where the flag or ball the player goes for is now; FALSE if there is none
+to go for */
+static boolean bots_objective_point(struct player_datum *player, long mode, real_point3d *point)
+{
+	if (!player || bots_unit_carrying_flag(player))
+		return FALSE;
+	if (mode == game_engine_ctf)
+		return player->team_index >= 0 && player->team_index < 2 &&
+			(bots_ctf_visible_dropped_own_flag(player, point) || bots_ctf_flag_point(player, point));
+	return mode == game_engine_oddball && bots_oddball_point(player, point);
+}
+
+static boolean bots_set_objective_point(struct bots_bot *bot, real_point3d const *point)
+{
+	real_point3d ground;
+	long surf = bots_surface_below(point, &ground);
+	long around;
+
+	/* (nothing under it, as in the hole at the middle of Wizard's hill: the
+	floor about it) */
+	for (around = 0; surf == NONE && around < 24; around++)
+	{
+		real_point3d beside = *point;
+		real distance = 0.3f + 0.4f * (real)(around / 8);
+		real angle = (real)(around % 8) * BOTS_PI / 4.0f;
+
+		beside.x += (real)cos(angle) * distance;
+		beside.y += (real)sin(angle) * distance;
+		surf = bots_surface_below(&beside, &ground);
+	}
+	if (surf == NONE)
+		return FALSE;
+	bot->hunting = TRUE;
+	bots_set_goal(bot, _bots_goal_objective, &ground, surf);
+	return TRUE;
+}
+
+/* with the ball, whose time held scores: the place furthest from the enemies
+of eight picked at random, one near the bot preferred; NONE for none */
+static short bots_roam_away(struct bots_bot *bot, struct player_datum *player, real_point3d const *position)
+{
+	short best = NONE, tries;
+	real best_score = -REAL_MAX;
+
+	for (tries = 0; tries < 8; tries++)
+	{
+		short index = (short)(bots_random(bot) % (unsigned long)bots_globals.roam_point_count);
+		real_point3d const *point = &bots_globals.roam_points[index];
+		real distance = bots_distance2d(point, position);
+		real nearest = 60.0f;
+		struct data_iterator iterator;
+		struct player_datum *other;
+
+		if (distance < 5.0f)
+			continue;
+		data_iterator_new(&iterator, player_data);
+		while ((other = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+		{
+			if (bots_is_enemy(player, other))
+				nearest = MIN(nearest, bots_distance2d(point, &object_get(other->unit_index)->object.position));
+		}
+		if (nearest - 0.3f * distance > best_score)
+		{
+			best_score = nearest - 0.3f * distance;
+			best = index;
+		}
+	}
+	return best;
+}
+
+/* the next place to roam to: gametype objective first, else most often
+towards an enemy (the roaming place nearest a living enemy, as a player knows
+where the other team's base is and reads the motion tracker), else anywhere */
 static void bots_pick_roam_goal(struct bots_bot *bot, real_point3d const *position)
 {
 	long tries;
@@ -1812,115 +2260,63 @@ static void bots_pick_roam_goal(struct bots_bot *bot, real_point3d const *positi
 	{
 		long mode = game_engine ? game_engine->type : game_engine_none;
 		struct player_datum *self_player = player_get(bot->player_index);
-		struct scenario *scenario = global_scenario_get();
 
-		if (mode == game_engine_ctf && self_player && scenario)
+		if (mode == game_engine_ctf && self_player && self_player->team_index >= 0 && self_player->team_index < 2)
 		{
-			long held_weapon = self_player->unit_index != NONE ? bots_current_weapon(unit_get(self_player->unit_index)) : NONE;
-			boolean carrying = held_weapon != NONE && weapon_is_flag(held_weapon);
 			real_point3d obj_point;
 			boolean have_obj = FALSE;
 
-			if (carrying)
+			if (bots_unit_carrying_flag(self_player))
 			{
-				long fi;
-				for (fi = 0; fi < scenario->netgame_flags.count; fi++)
-				{
-					struct scenario_netgame_flag *f = TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, fi, struct scenario_netgame_flag);
-					if (f->type == _netgame_flag_ctf_flag && f->team_index == self_player->team_index)
-					{
-						obj_point = f->position;
-						have_obj = TRUE;
-						break;
-					}
-				}
+				have_obj = bots_ctf_capture_point(self_player, &obj_point);
 			}
-			else if (bots_random_real(bot) < 0.72f)
+			else if (bots_ctf_visible_dropped_own_flag(self_player, &obj_point))
 			{
-				struct object_iterator oit;
-				object_iterator_new(&oit, _object_mask_weapon, 0);
-				while (object_iterator_next(&oit))
-				{
-					struct object_datum *obj = object_get(oit.index);
-					if (weapon_is_flag(oit.index) && obj->object.owner_team_index != self_player->team_index)
-					{
-						obj_point = obj->object.position;
-						have_obj = TRUE;
-						break;
-					}
-				}
-				if (!have_obj)
-				{
-					long fi;
-					for (fi = 0; fi < scenario->netgame_flags.count; fi++)
-					{
-						struct scenario_netgame_flag *f = TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, fi, struct scenario_netgame_flag);
-						if (f->type == _netgame_flag_ctf_flag && f->team_index != self_player->team_index)
-						{
-							obj_point = f->position;
-							have_obj = TRUE;
-							break;
-						}
-					}
-				}
+				have_obj = TRUE;
 			}
-			if (have_obj)
+			else if (bots_random_real(bot) < 0.75f)
 			{
-				real_point3d ground;
-				long surf = bots_surface_below(&obj_point, &ground);
-				if (surf != NONE)
-				{
-					bot->hunting = TRUE;
-					bots_set_goal(bot, _bots_goal_roam, &ground, surf);
-					return;
-				}
+				have_obj = bots_ctf_flag_point(self_player, &obj_point);
+			}
+			if (have_obj && bots_set_objective_point(bot, &obj_point))
+				return;
+		}
+		else if (mode == game_engine_oddball && self_player && bots_unit_carrying_flag(self_player))
+		{
+			short away = bots_roam_away(bot, self_player, position);
+
+			if (away != NONE)
+			{
+				bot->roam_index = away;
+				bots_set_goal(bot, _bots_goal_roam, &bots_globals.roam_points[away], bots_globals.roam_surfaces[away]);
+				return;
+			}
+		}
+		else if (mode == game_engine_king && self_player && game_modes_mode() == _game_mode_headhunter &&
+			headhunter_player_skulls(bot->player_index) <= 0)
+		{
+			real_point3d skull;
+
+			/* (nothing to deliver: a skull lying near, else the enemies) */
+			if (bots_oddball_point(self_player, &skull) && bots_distance3d(&skull, position) < 20.0f &&
+				bots_set_objective_point(bot, &skull))
+			{
+				return;
 			}
 		}
 		else if (mode == game_engine_oddball && self_player && bots_random_real(bot) < 0.75f)
 		{
-			long held_weapon = self_player->unit_index != NONE ? bots_current_weapon(unit_get(self_player->unit_index)) : NONE;
-			if (held_weapon == NONE || !weapon_is_flag(held_weapon))
-			{
-				struct object_iterator oit;
-				object_iterator_new(&oit, _object_mask_weapon, 0);
-				while (object_iterator_next(&oit))
-				{
-					if (weapon_is_flag(oit.index))
-					{
-						real_point3d ground;
-						long surf = bots_surface_below(&object_get(oit.index)->object.position, &ground);
-						if (surf != NONE)
-						{
-							bot->hunting = TRUE;
-							bots_set_goal(bot, _bots_goal_roam, &ground, surf);
-							return;
-						}
-					}
-				}
-			}
+			real_point3d obj_point;
+
+			if (bots_objective_point(self_player, mode, &obj_point) && bots_set_objective_point(bot, &obj_point))
+				return;
 		}
-		else if (mode == game_engine_king && scenario && bots_random_real(bot) < 0.80f)
+		else if (mode == game_engine_king && bots_random_real(bot) < bots_combat_king_seek_chance(bots_globals.skill))
 		{
-			long hills[16], hill_count = 0, fi;
-			for (fi = 0; fi < scenario->netgame_flags.count && hill_count < 16; fi++)
-			{
-				struct scenario_netgame_flag *f = TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, fi, struct scenario_netgame_flag);
-				if (f->type == _netgame_flag_hill)
-					hills[hill_count++] = fi;
-			}
-			if (hill_count > 0)
-			{
-				struct scenario_netgame_flag *chosen = TAG_BLOCK_GET_ELEMENT(
-					&scenario->netgame_flags, hills[bots_random(bot) % (unsigned long)hill_count], struct scenario_netgame_flag);
-				real_point3d ground;
-				long surf = bots_surface_below(&chosen->position, &ground);
-				if (surf != NONE)
-				{
-					bot->hunting = TRUE;
-					bots_set_goal(bot, _bots_goal_roam, &ground, surf);
-					return;
-				}
-			}
+			real_point3d hill_point;
+
+			if (bots_king_active_hill(position, &hill_point) && bots_set_objective_point(bot, &hill_point))
+				return;
 		}
 	}
 	if (bots_random_real(bot) < bots_combat_hunt_chance(bots_globals.skill))
@@ -1982,14 +2378,64 @@ static void bots_pick_roam_goal(struct bots_bot *bot, real_point3d const *positi
 	}
 }
 
-/* where the bot goes: the enemy last seen, a better weapon near, or about
-the map */
+/* whether the game is won at an objective, not by kills */
+static boolean bots_objective_mode(void)
+{
+	long mode = game_engine ? game_engine->type : game_engine_none;
+
+	return mode == game_engine_ctf || mode == game_engine_oddball ||
+		(mode == game_engine_king && game_modes_mode() != _game_mode_headhunter);
+}
+
+/* where the bot goes: the objective, the enemy last seen, a better weapon
+near, or about the map */
 static void bots_choose_goal(struct bots_bot *bot, long player_index, real_point3d const *position, boolean fighting)
 {
 	long now = game_time_get();
+	long mode = game_engine ? game_engine->type : game_engine_none;
+	struct player_datum *self_player = player_get(player_index);
+	boolean carrying_flag = bots_unit_carrying_flag(self_player);
+	boolean king_hold = mode == game_engine_king && game_modes_mode() != _game_mode_headhunter;
+	boolean on_hill = king_hold && game_engine_king_player_on_hill(player_index);
+	boolean holds_ball = mode == game_engine_oddball && carrying_flag;
+	boolean has_objective = bots_objective_mode();
 
-	if (!fighting && bot->target_player_index != NONE && bot->target_last_surface_index != NONE &&
-		now - bot->target_seen_tick < TICKS_PER_SECOND * 8)
+	/* (CTF flag carrier: run straight to the capture stand; never detour for
+	ground weapons or a fleeing enemy) */
+	if (mode == game_engine_ctf && carrying_flag)
+	{
+		real_point3d capture;
+
+		if (bots_ctf_capture_point(self_player, &capture) &&
+			(bot->goal_kind != _bots_goal_objective || bots_distance2d(&bot->goal_point, &capture) > 1.5f))
+		{
+			bots_set_objective_point(bot, &capture);
+		}
+		return;
+	}
+	/* (it took the ball on the way to a weapon: the weapon would cost it) */
+	if (carrying_flag && bot->goal_kind == _bots_goal_item)
+		bot->goal_kind = _bots_goal_none;
+	/* (retreating to cover: keep heading to cover and stay there until shields
+	recharge, rather than chasing enemies or picking a hunt goal) */
+	if (bot->combat.retreat.active)
+		return;
+	/* (moving hill: retarget promptly when the active hill relocates) */
+	if (king_hold && bot->goal_kind == _bots_goal_objective && now - bot->goal_tick >= TICKS_PER_SECOND)
+	{
+		real_point3d hill_point;
+
+		if (bots_king_active_hill(position, &hill_point) && bots_distance2d(&bot->goal_point, &hill_point) > 3.0f)
+		{
+			bots_set_objective_point(bot, &hill_point);
+			return;
+		}
+	}
+	/* (with the ball, no enemy is followed; nor off the way to an objective) */
+	if (!fighting && !on_hill && !holds_ball && bot->goal_kind != _bots_goal_objective &&
+		bot->target_player_index != NONE && bot->target_last_surface_index != NONE &&
+		now - bot->target_seen_tick < TICKS_PER_SECOND * (has_objective ? 3 : 8) &&
+		(!has_objective || bots_distance2d(&bot->target_last_position, position) < 10.0f))
 	{
 		bots_set_goal(bot, _bots_goal_enemy, &bot->target_last_position, bot->target_last_surface_index);
 		return;
@@ -2014,7 +2460,8 @@ static void bots_choose_goal(struct bots_bot *bot, long player_index, real_point
 	}
 	if (now >= bot->item_check_tick)
 	{
-		long item_index = bots_find_item(bot, unit_get(player_get(player_index)->unit_index), position, fighting ? 8.0f : 20.0f);
+		long item_index = bots_find_item(bot, unit_get(self_player->unit_index), position,
+			on_hill || has_objective ? BOTS_OBJECTIVE_ITEM_DISTANCE : fighting ? 8.0f : 20.0f);
 
 		bot->item_check_tick = now + TICKS_PER_SECOND;
 		if (item_index != NONE)
@@ -2030,11 +2477,105 @@ static void bots_choose_goal(struct bots_bot *bot, long player_index, real_point
 			}
 		}
 	}
-	if (bot->goal_kind != _bots_goal_roam || bots_distance2d(&bot->goal_point, position) < 1.5f ||
-		now - bot->goal_tick > TICKS_PER_SECOND * (bot->hunting ? 12 : 40))
+	/* (holding the active hill: stay inside it rather than roaming away) */
+	if (on_hill)
+	{
+		real_point3d hill_point;
+
+		if (bots_king_active_hill(position, &hill_point) &&
+			(bot->goal_kind != _bots_goal_objective || bots_distance2d(&bot->goal_point, &hill_point) > 3.0f))
+		{
+			bots_set_objective_point(bot, &hill_point);
+		}
+		return;
+	}
+	/* (on its way to a flag or ball: where that is now, every 3 s; the choice
+	to go for it stands) */
+	if (bot->goal_kind == _bots_goal_objective && (mode == game_engine_ctf || mode == game_engine_oddball) &&
+		(now - bot->objective_tick >= TICKS_PER_SECOND * 3 || now < bot->objective_tick))
+	{
+		real_point3d objective;
+
+		bot->objective_tick = now;
+		if (!bots_objective_point(self_player, mode, &objective))
+			bot->goal_kind = _bots_goal_none;
+		else if (bots_distance3d(&bot->goal_point, &objective) > 1.5f)
+			bots_set_objective_point(bot, &objective);
+	}
+	/* (an objective is kept until it is there, on its floor, or for a minute:
+	Blood Gulch from base to base) */
+	if ((bot->goal_kind != _bots_goal_roam && bot->goal_kind != _bots_goal_objective) ||
+		(bot->goal_kind == _bots_goal_roam && bots_distance2d(&bot->goal_point, position) < 1.5f) ||
+		(bot->goal_kind == _bots_goal_objective && bots_distance2d(&bot->goal_point, position) < 0.6f &&
+			fabs(bot->goal_point.z - position->z) < 1.0f) ||
+		now - bot->goal_tick > TICKS_PER_SECOND *
+			(bot->goal_kind == _bots_goal_objective ? 60 : bot->hunting ? 12 : 40))
 	{
 		bots_pick_roam_goal(bot, position);
 	}
+}
+
+/* done with the link: it got over it, or did not; a new path from there */
+static void bots_link_end(struct bots_bot *bot, boolean arrived)
+{
+	if (bot->link_until_tick)
+	{
+		bots_globals.links_taken++;
+		if (!arrived)
+			bots_globals.links_missed++;
+		bots_links_done(bot->link_index, arrived);
+	}
+	bot->link_until_tick = 0;
+	bot->link_jump_tick = 0;
+	bot->link_index = NONE;
+	bot->path.valid = FALSE;
+	bot->path_tick = game_time_get() - TICKS_PER_SECOND;
+}
+
+/* the direction over the link the bot is taking: from the run's start to
+the edge, the jump there, and down on the other side; or on to the
+teleporter. FALSE once it is over */
+static boolean bots_follow_link(struct bots_bot *bot, real_point3d const *position, real *direction)
+{
+	long now = game_time_get();
+	struct bots_link const *link = bots_links_get(bot->link_index);
+	real x, y, length, along;
+
+	if (!link || now >= bot->link_until_tick)
+	{
+		bots_link_end(bot, FALSE);
+		return FALSE;
+	}
+	if (link->kind == _bots_link_teleporter)
+	{
+		*direction = (real)atan2(link->from.y - position->y, link->from.x - position->x);
+		return TRUE;
+	}
+	if (bots_links_reached(bot->link_index, bots_unit_support_surface(bot->unit_index)))
+	{
+		bots_link_end(bot, TRUE);
+		return FALSE;
+	}
+	x = link->to.x - link->from.x;
+	y = link->to.y - link->from.y;
+	length = MAX((real)sqrt(x * x + y * y), 0.01f);
+	along = ((position->x - link->from.x) * x + (position->y - link->from.y) * y) / length;
+	/* (two ticks' run before the edge, which it is off by the time the jump
+	is made; against a step, as near as the bot's own size lets it) */
+	if (link->kind == _bots_link_jump && !bot->link_jump_tick &&
+		bots_unit_support_surface(bot->unit_index) != NONE &&
+		along > (length > 2.0f * BOTS_PATH_RADIUS ? -0.2f : -BOTS_PATH_RADIUS - 0.15f))
+	{
+		bot->link_jump_tick = now;
+	}
+	*direction = (real)atan2(link->to.y - position->y, link->to.x - position->x);
+	if (link->kind == _bots_link_jump)
+	{
+		real turn = BOTS_LINK_TURN * BOTS_DEGREES;
+
+		bot->yaw += PIN(bots_angle_difference(*direction, bot->yaw), -turn, turn);
+	}
+	return TRUE;
 }
 
 /* the direction the bot walks (radians), following its path; FALSE when
@@ -2043,6 +2584,8 @@ static boolean bots_follow_path(struct bots_bot *bot, long unit_index, real_poin
 {
 	long now = game_time_get();
 
+	if (bot->link_until_tick && bots_follow_link(bot, position, direction))
+		return TRUE;
 	if (bot->goal_kind == _bots_goal_none)
 		return FALSE;
 	if (now < bot->escape_until_tick)
@@ -2104,8 +2647,16 @@ static boolean bots_follow_path(struct bots_bot *bot, long unit_index, real_poin
 				*direction = (real)atan2(bot->goal_point.y - position->y, bot->goal_point.x - position->x);
 				return TRUE;
 			}
+			/* (at the link's run: over it) */
+			if (bot->path.steps_finish_path && bots_links_get(bot->link_index))
+			{
+				bot->link_until_tick = now + BOTS_LINK_TICKS;
+				bot->link_jump_tick = 0;
+				if (bots_follow_link(bot, position, direction))
+					return TRUE;
+			}
 			/* (the whole way walked: there) */
-			if (bot->path.steps_finish_path)
+			else if (bot->path.steps_finish_path)
 				return FALSE;
 			bots_search(bot, unit_index);
 		}
@@ -2296,6 +2847,8 @@ static boolean bots_level_may_fire(struct bots_bot *bot, struct bots_tick *tick)
 	if (tick->weapon_index == NONE || tick->object->object.parent_object_index != NONE)
 		return TRUE;
 	kind = bots_weapon_kind(weapon_get(tick->weapon_index)->definition_index);
+	if (kind->explosive && bots_combat_explosive_too_close(skill, tick->target_distance))
+		return FALSE;
 	if (kind->sniper)
 	{
 		boolean zooms = bots_combat_zooms(skill, tick->target_distance);
@@ -2377,6 +2930,74 @@ static boolean bots_level_melee(struct bots_bot *bot, struct bots_tick *tick, lo
 	return TRUE;
 }
 
+/* distance to the nearest living teammate from point, or -1 if none (or FFA) */
+static real bots_nearest_ally_distance(struct player_datum *self_player, real_point3d const *point)
+{
+	struct data_iterator iterator;
+	struct player_datum *other;
+	real nearest = -1.0f;
+
+	if (!self_player || !game_engine_has_teams())
+		return -1.0f;
+	data_iterator_new(&iterator, player_data);
+	while ((other = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct object_datum *object;
+		real distance;
+
+		if (other == self_player || other->unit_index == NONE || other->team_index != self_player->team_index)
+			continue;
+		object = object_get(other->unit_index);
+		if (TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+			continue;
+		distance = bots_distance3d(&object->object.bounding_sphere_center, point);
+		if (nearest < 0.0f || distance < nearest)
+			nearest = distance;
+	}
+	return nearest;
+}
+
+/* whether a living teammate stands directly along the line of fire between
+eye and aim_point (pure geometry, zero raycasts) */
+static boolean bots_teammate_in_fire_line(struct player_datum *self_player, real_point3d const *eye,
+	real_point3d const *aim_point)
+{
+	struct data_iterator iterator;
+	struct player_datum *other;
+	real dx = aim_point->x - eye->x, dy = aim_point->y - eye->y, dz = aim_point->z - eye->z;
+	real length = (real)sqrt(dx * dx + dy * dy + dz * dz);
+	real vx, vy, vz;
+
+	if (!self_player || !game_engine_has_teams() || length < 1.0f)
+		return FALSE;
+	vx = dx / length;
+	vy = dy / length;
+	vz = dz / length;
+	data_iterator_new(&iterator, player_data);
+	while ((other = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct object_datum *object;
+		real ax, ay, az, along, dist_sq, perp_sq;
+
+		if (other == self_player || other->unit_index == NONE || other->team_index != self_player->team_index)
+			continue;
+		object = object_get(other->unit_index);
+		if (TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+			continue;
+		ax = object->object.bounding_sphere_center.x - eye->x;
+		ay = object->object.bounding_sphere_center.y - eye->y;
+		az = object->object.bounding_sphere_center.z - eye->z;
+		along = ax * vx + ay * vy + az * vz;
+		if (along <= 0.4f || along >= length - 0.5f)
+			continue;
+		dist_sq = ax * ax + ay * ay + az * az;
+		perp_sq = dist_sq - along * along;
+		if (perp_sq < 0.45f * 0.45f)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 /* a grenade by the level's rules (the throw's aim leads the target's path
 while it is in the hand, from HEROIC) */
 static void bots_level_grenade(struct bots_bot *bot, struct bots_tick *tick, long reaction_ticks)
@@ -2385,6 +3006,7 @@ static void bots_level_grenade(struct bots_bot *bot, struct bots_tick *tick, lon
 	short skill = bots_globals.skill;
 	long now = tick->now;
 	boolean has = tick->unit->unit.grenade_counts[0] > 0 || tick->unit->unit.grenade_counts[1] > 0;
+	struct player_datum *target_player;
 
 	if (now < bot->grenade_tick || !has)
 		return;
@@ -2392,6 +3014,13 @@ static void bots_level_grenade(struct bots_bot *bot, struct bots_tick *tick, lon
 		now - bot->target_first_seen_tick < TICKS_PER_SECOND * 3 / 2,
 		bots_combat_about_to_die(tick->object->object.shield_vitality, tick->object->object.body_vitality),
 		bots_skills[skill].grenade_chance, bots_random_real(bot)))
+	{
+		return;
+	}
+	target_player = player_try_and_get(bot->target_player_index);
+	if (target_player && target_player->unit_index != NONE &&
+		!bots_combat_grenade_safe(skill,
+			bots_nearest_ally_distance(tick->player, &object_get(target_player->unit_index)->object.bounding_sphere_center)))
 	{
 		return;
 	}
@@ -2405,10 +3034,15 @@ static void bots_level_grenade(struct bots_bot *bot, struct bots_tick *tick, lon
 }
 
 /* a place to back off to: a roaming place 5 to 35 units off, not towards the
-target, the furthest from the target for the least way; FALSE for none */
-static boolean bots_level_retreat_goal(struct bots_bot *bot, struct bots_tick *tick, real_point3d const *target)
+target, preferring one of the top three candidates that breaks line of sight
+from the attacker; FALSE for none */
+static boolean bots_level_retreat_goal(struct bots_bot *bot, struct bots_tick *tick, real_point3d const *target,
+	long target_unit_index)
 {
-	long index, best = NONE;
+	long index, k, best = NONE;
+	long top[3];
+	real top_scores[3];
+	long top_count = 0;
 	real best_score = -REAL_MAX;
 	real tx = target->x - tick->position.x, ty = target->y - tick->position.y;
 	real target_distance = (real)sqrt(tx * tx + ty * ty);
@@ -2419,16 +3053,44 @@ static boolean bots_level_retreat_goal(struct bots_bot *bot, struct bots_tick *t
 		real px = point->x - tick->position.x, py = point->y - tick->position.y;
 		real distance = (real)sqrt(px * px + py * py);
 		real score;
+		long slot;
 
 		if (distance < 5.0f || distance > 35.0f || bots_globals.roam_surfaces[index] == NONE)
 			continue;
 		if (target_distance > 0.01f && (px * tx + py * ty) > 0.3f * distance * target_distance)
 			continue;
 		score = bots_distance2d(point, target) - 0.6f * distance;
+		if (top_count < 3)
+		{
+			slot = top_count++;
+		}
+		else
+		{
+			slot = 0;
+			for (k = 1; k < 3; k++)
+			{
+				if (top_scores[k] < top_scores[slot])
+					slot = k;
+			}
+			if (score <= top_scores[slot])
+				continue;
+		}
+		top[slot] = index;
+		top_scores[slot] = score;
+	}
+	for (k = 0; k < top_count; k++)
+	{
+		real_point3d eye = bots_globals.roam_points[top[k]];
+		real score = top_scores[k];
+
+		/* (the head of a player who crouches there) */
+		eye.z += 0.5f;
+		if (!bots_line_of_sight(tick->player->unit_index, &eye, target, target_unit_index))
+			score += 8.0f;
 		if (score > best_score)
 		{
 			best_score = score;
-			best = index;
+			best = top[k];
 		}
 	}
 	if (best == NONE)
@@ -2437,6 +3099,14 @@ static boolean bots_level_retreat_goal(struct bots_bot *bot, struct bots_tick *t
 	bot->hunting = FALSE;
 	bots_set_goal(bot, _bots_goal_roam, &bots_globals.roam_points[best], bots_globals.roam_surfaces[best]);
 	return TRUE;
+}
+
+/* the shield a retreat waits for: full for a unit that has none to recharge
+(no shields in the game, or an Infection zombie's) */
+static real bots_level_retreat_shield(struct bots_bot *bot, struct object_datum *object)
+{
+	return game_engine_has_shield(bot->player_index) && object->object.maximum_shield_vitality > 0.0f ?
+		object->object.shield_vitality : 1.0f;
 }
 
 /* the fight's moves by level, after the strafe: halts (it stands, keeping
@@ -2452,14 +3122,18 @@ static void bots_level_move(struct bots_bot *bot, struct bots_tick *tick, struct
 	real_point3d const *target_point = &target->object.bounding_sphere_center;
 	real to_target = (real)atan2(target_point->y - tick->position.y, target_point->x - tick->position.x);
 	real own_shield = tick->object->object.shield_vitality;
+	real retreat_shield = bots_level_retreat_shield(bot, tick->object);
 	real target_shield = target->object.shield_vitality;
 	real confidence = bots_combat_confidence(own_shield, tick->object->object.body_vitality, target_shield,
 		target->object.body_vitality, tick->target_distance, bots_weapon_range(tick->weapon_index),
 		tick->weapon_index != NONE ? bots_weapon_loaded(tick->weapon_index) : 1.0f,
 		tick->object->object.bounding_sphere_center.z - target_point->z);
+	/* (a flag's carrier runs home whatever the fight) */
+	boolean carrying_home = game_engine && game_engine->type == game_engine_ctf && tick->weapon_index != NONE &&
+		weapon_is_flag(tick->weapon_index);
 	boolean new_fight = now - combat->last_fight_tick > TICKS_PER_SECOND * 2 || now < combat->last_fight_tick;
 	int started, ended;
-	boolean retreating = bots_combat_retreat_step(&combat->retreat, skill, confidence, own_shield, now,
+	boolean retreating = bots_combat_retreat_step(&combat->retreat, skill, confidence, retreat_shield, now,
 		bots_combat_hash01((unsigned long)bot->player_index, (unsigned long)combat->retreat.next_allowed), &started, &ended);
 
 	if (new_fight)
@@ -2492,12 +3166,22 @@ static void bots_level_move(struct bots_bot *bot, struct bots_tick *tick, struct
 		else
 			tick->moving = FALSE;
 	}
-	if (started)
+	if (started && !carrying_home)
 	{
-		bots_level_retreat_goal(bot, tick, target_point);
-		bots_globals.combat_counts[_bots_combat_count_retreats]++;
+		struct player_datum *target_player = player_try_and_get(bot->target_player_index);
+		long target_unit_index = target_player ? target_player->unit_index : NONE;
+
+		if (bots_level_retreat_goal(bot, tick, target_point, target_unit_index))
+			bots_globals.combat_counts[_bots_combat_count_retreats]++;
+		else
+		{
+			/* (nowhere to go: it fights on, not crouched in the open) */
+			bots_combat_retreat_reset(&combat->retreat);
+			combat->retreat.next_allowed = now + TICKS_PER_SECOND * 3;
+			retreating = FALSE;
+		}
 	}
-	if (ended)
+	if (ended && !carrying_home)
 		bot->goal_kind = _bots_goal_none;
 	if (retreating)
 	{
@@ -2599,6 +3283,7 @@ static void bots_level_prenade(struct bots_bot *bot, struct bots_tick *tick)
 	distance = bots_distance3d(bots_tick_eye(tick), &point);
 	target = player_try_and_get(bot->target_player_index);
 	if (!bots_combat_prenade(skill, seconds, distance, has, bots_random_real(bot)) ||
+		!bots_combat_grenade_safe(skill, bots_nearest_ally_distance(tick->player, &point)) ||
 		!bots_line_of_sight(tick->player->unit_index, bots_tick_eye(tick), &point,
 			target && target->unit_index != NONE ? target->unit_index : NONE))
 	{
@@ -2670,6 +3355,7 @@ static void bots_bot_fight(struct bots_bot *bot, struct bots_tick *tick)
 	long now = tick->now;
 	real desired_yaw, desired_pitch, dx, dy, dz, horizontal, turn, yaw_off, pitch_off, cone;
 	real settle = (real)exp(-1.0f / (skill->aim_settle_seconds * TICKS_PER_SECOND) * 1.1f);
+	boolean carrying_flag = tick->weapon_index != NONE && weapon_is_flag(tick->weapon_index);
 
 	tick->fighting = TRUE;
 	/* (a reaction of 0.85 to 1.35 of the level's, another each sighting; the
@@ -2721,8 +3407,11 @@ static void bots_bot_fight(struct bots_bot *bot, struct bots_tick *tick)
 	cone = (real)atan(0.35f / MAX(tick->target_distance, 0.5f)) * skill->fire_cone + 0.01f;
 	if (!bots_level_may_fire(bot, tick))
 		cone = -1.0f;
-	if (now - bot->target_first_seen_tick >= reaction_ticks && now - bot->target_seen_tick <= 3 &&
-		yaw_off < cone && pitch_off < cone * 1.5f && tick->weapon_index != NONE)
+	/* (primary fire drops a held flag or oddball skull in players_update_before_game;
+	hold fire from NORMAL up when a teammate stands directly in the line of fire) */
+	if (!carrying_flag && now - bot->target_first_seen_tick >= reaction_ticks && now - bot->target_seen_tick <= 3 &&
+		yaw_off < cone && pitch_off < cone * 1.5f && tick->weapon_index != NONE &&
+		(bots_globals.skill < _bots_skill_normal || !bots_teammate_in_fire_line(tick->player, &tick->eye, &aim_point)))
 	{
 		short tap_ticks = bots_weapon_tap_ticks(tick->weapon_index);
 
@@ -2803,8 +3492,48 @@ static void bots_bot_walk(struct bots_bot *bot, struct bots_tick *tick)
 	else
 	{
 		bot->yaw += 2.0f * BOTS_DEGREES;
-		if (bot->goal_kind == _bots_goal_roam || bot->goal_kind == _bots_goal_enemy)
+		if (bot->combat.retreat.active)
+		{
+			/* (reached cover while retreating: stay put and crouch while shields
+			recharge instead of walking back out into the open) */
+			if (bots_globals.skill >= _bots_skill_normal)
+				tick->flags |= FLAG(_unit_control_crouch_modifier_bit);
+		}
+		else if (bot->goal_kind == _bots_goal_roam || bot->goal_kind == _bots_goal_enemy)
 			bot->goal_kind = _bots_goal_none;
+		/* (at an objective: step fully onto the capture stand / flag, or hold
+		position inside the active hill) */
+		if (bot->goal_kind == _bots_goal_objective)
+		{
+			boolean king_on_hill = game_engine && game_engine->type == game_engine_king &&
+				game_modes_mode() != _game_mode_headhunter &&
+				game_engine_king_player_on_hill(bot->player_index);
+			boolean ctf_carrier = game_engine && game_engine->type == game_engine_ctf &&
+				tick->weapon_index != NONE && weapon_is_flag(tick->weapon_index);
+			real dist = bots_distance2d(&bot->goal_point, &tick->position);
+
+			if (king_on_hill)
+			{
+				if (dist > 1.2f)
+				{
+					tick->move_direction = (real)atan2(bot->goal_point.y - tick->position.y,
+						bot->goal_point.x - tick->position.x);
+					tick->moving = TRUE;
+					tick->throttle_scale = 0.6f;
+				}
+			}
+			else if (dist > 0.35f)
+			{
+				tick->move_direction = (real)atan2(bot->goal_point.y - tick->position.y,
+					bot->goal_point.x - tick->position.x);
+				tick->moving = TRUE;
+				tick->throttle_scale = 0.8f;
+			}
+			else if (!ctf_carrier)
+			{
+				bot->goal_kind = _bots_goal_none;
+			}
+		}
 		/* (at an item: on to it) */
 		if (bot->goal_kind == _bots_goal_item)
 		{
@@ -2819,23 +3548,57 @@ static void bots_bot_walk(struct bots_bot *bot, struct bots_tick *tick)
 			}
 		}
 	}
-	if (tick->weapon_index != NONE && bots_weapon_loaded(tick->weapon_index) < 0.4f &&
-		tick->now - bot->target_seen_tick > TICKS_PER_SECOND * 2)
+	if (tick->weapon_index != NONE && bots_weapon_can_reload(tick->weapon_index, 0.75f) &&
+		(bot->combat.retreat.active || tick->now - bot->target_seen_tick > TICKS_PER_SECOND * 2))
 	{
 		tick->flags |= FLAG(_unit_control_weapon_reload_bit);
 	}
 }
 
-/* the bots in each other's way (a team's bots leaving their base by the same
-door, Longest's, jammed in it a whole game, each going round the others):
-the one with the higher index steps back from the other, while the other
-moves, so that the first goes through */
+/* bots and human players in each other's way (a team's bots leaving their base
+by the same door, Longest's, jammed in it a whole game): yield to moving human
+players first, then to lower-indexed bots */
 static void bots_bot_yield(long bot_index, struct bots_tick *tick)
 {
+	struct data_iterator iterator;
+	struct player_datum *human;
 	long index;
 
 	if (!tick->moving || tick->fighting || tick->object->object.parent_object_index != NONE)
 		return;
+	if (game_engine_has_teams())
+	{
+		data_iterator_new(&iterator, player_data);
+		while ((human = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+		{
+			struct object_datum *object;
+			real dx, dy, distance, velocity;
+
+			if (human == tick->player || human->unit_index == NONE ||
+				human->team_index != tick->player->team_index ||
+				bots_machine_is_bot(human->network_player_data.machine_index))
+			{
+				continue;
+			}
+			object = (struct object_datum *)object_try_and_get_and_verify_type(human->unit_index, _object_mask_unit);
+			if (!object || object->object.parent_object_index != NONE)
+				continue;
+			dx = object->object.position.x - tick->position.x;
+			dy = object->object.position.y - tick->position.y;
+			distance = (real)sqrt(dx * dx + dy * dy);
+			velocity = (real)sqrt(object->object.translational_velocity.i * object->object.translational_velocity.i +
+				object->object.translational_velocity.j * object->object.translational_velocity.j);
+			if (distance > 1.2f || distance < 0.01f || fabs(object->object.position.z - tick->position.z) > 1.5f ||
+				velocity < 0.02f ||
+				(dx * (real)cos(tick->move_direction) + dy * (real)sin(tick->move_direction)) < 0.3f * distance)
+			{
+				continue;
+			}
+			tick->move_direction = (real)atan2(-dy, -dx);
+			tick->throttle_scale = 0.6f;
+			return;
+		}
+	}
 	for (index = 0; index < bot_index; index++)
 	{
 		struct bots_bot *other = &bots_globals.bots[index];
@@ -2871,22 +3634,63 @@ players_update_before_game's player_handle_weapon_swap), let go now and
 then, so that a second swap can follow a first */
 static void bots_bot_weapons(struct bots_bot *bot, struct bots_tick *tick)
 {
-	if (tick->weapon_index != NONE && bots_weapon_empty(tick->weapon_index))
+	if (tick->weapon_index != NONE && !weapon_is_flag(tick->weapon_index))
 	{
+		short current_slot = tick->unit->unit.current_weapon_index;
 		short slot;
 
-		for (slot = 0; slot < MAXIMUM_WEAPONS_PER_UNIT; slot++)
+		if (bots_weapon_empty(tick->weapon_index))
 		{
-			long other = tick->unit->unit.weapon_object_indices[slot];
-
-			if (slot != tick->unit->unit.current_weapon_index && other != NONE && !bots_weapon_empty(other))
+			for (slot = 0; slot < MAXIMUM_WEAPONS_PER_UNIT; slot++)
 			{
-				tick->action->desired_weapon_index = slot;
-				break;
+				long other = tick->unit->unit.weapon_object_indices[slot];
+
+				if (slot != current_slot && other != NONE && !bots_weapon_empty(other))
+				{
+					tick->action->desired_weapon_index = slot;
+					bot->weapon_switch_tick = tick->now + TICKS_PER_SECOND;
+					break;
+				}
+			}
+		}
+		else if (tick->object->object.parent_object_index == NONE && tick->now >= bot->weapon_switch_tick &&
+			bot->goal_kind != _bots_goal_item)
+		{
+			struct bots_weapon_kind const *current_kind =
+				bots_weapon_kind(weapon_get(tick->weapon_index)->definition_index);
+			real current_score = bots_combat_weapon_score(bots_globals.skill, current_kind->value, current_kind->range,
+				tick->target_distance, tick->fighting, current_kind->explosive, current_kind->sniper,
+				bots_weapon_loaded(tick->weapon_index));
+			real margin = tick->fighting ? 1.5f : 0.9f;
+			real best_score = current_score + margin;
+			short best_slot = current_slot;
+
+			for (slot = 0; slot < MAXIMUM_WEAPONS_PER_UNIT; slot++)
+			{
+				long other = tick->unit->unit.weapon_object_indices[slot];
+				struct bots_weapon_kind const *other_kind;
+				real score;
+
+				if (slot == current_slot || other == NONE || weapon_is_flag(other) || bots_weapon_empty(other))
+					continue;
+				other_kind = bots_weapon_kind(weapon_get(other)->definition_index);
+				score = bots_combat_weapon_score(bots_globals.skill, other_kind->value, other_kind->range,
+					tick->target_distance, tick->fighting, other_kind->explosive, other_kind->sniper,
+					bots_weapon_loaded(other));
+				if (score > best_score)
+				{
+					best_score = score;
+					best_slot = slot;
+				}
+			}
+			if (best_slot != current_slot)
+			{
+				tick->action->desired_weapon_index = best_slot;
+				bot->weapon_switch_tick = tick->now + TICKS_PER_SECOND * 5 / 2;
 			}
 		}
 	}
-	if (bot->goal_kind == _bots_goal_item)
+	if (bot->goal_kind == _bots_goal_item && (tick->weapon_index == NONE || !weapon_is_flag(tick->weapon_index)))
 	{
 		struct object_datum *item = object_try_and_get_and_verify_type(bot->item_index, _object_mask_weapon);
 
@@ -2910,8 +3714,9 @@ static void bots_bot_weapons(struct bots_bot *bot, struct bots_tick *tick)
 	}
 }
 
-/* stuck: not moving for a second while it walks - a jump and a sidestep,
-then another path; somewhere else after three */
+/* stuck: not moving for a second while it walks - a jump and a sidestep
+(backing out diagonally on repeat stucks), flipping combat strafe away from
+walls, blacklisting unreachable items and picking another goal after three */
 static void bots_bot_unstick(struct bots_bot *bot, struct bots_tick *tick)
 {
 	long now = tick->now;
@@ -2921,20 +3726,33 @@ static void bots_bot_unstick(struct bots_bot *bot, struct bots_tick *tick)
 		if (tick->moving && bots_distance2d(&tick->position, &bot->stuck_position) < 0.4f &&
 			tick->object->object.parent_object_index == NONE)
 		{
+			long duration;
+
+			if (bot->link_until_tick)
+				bots_link_end(bot, FALSE);
 			bots_globals.stuck_events++;
 			bot->stuck_count++;
-			bot->unstick_until_tick = now + TICKS_PER_SECOND / 2;
-			bot->unstick_direction = tick->move_direction + (bots_random_real(bot) < 0.5f ? -1.0f : 1.0f) * BOTS_PI * 0.5f;
+			duration = bot->stuck_count >= 2 ? TICKS_PER_SECOND * 3 / 4 : TICKS_PER_SECOND / 2;
+			bot->unstick_until_tick = now + duration;
+			bot->unstick_direction = tick->move_direction +
+				bots_combat_unstick_offset(bot->stuck_count, bots_random_real(bot));
 			bot->path.valid = FALSE;
+			if (tick->fighting)
+			{
+				bot->strafe_sign = -bot->strafe_sign;
+				bot->strafe_until_tick = now + bots_combat_strafe_ticks(bots_globals.skill, bots_random_real(bot));
+			}
 			if (bot->stuck_count >= 3)
 			{
 				bots_globals.stuck_giveups++;
+				if (bot->goal_kind == _bots_goal_item)
+					bots_item_set_unreachable(bot, bot->item_index);
 				bot->goal_kind = _bots_goal_none;
 				bot->stuck_count = 0;
 				bots_pick_roam_goal(bot, &tick->position);
 			}
 		}
-		else
+		else if (now - bot->unstick_until_tick >= BOTS_STUCK_AGAIN_TICKS)
 			bot->stuck_count = 0;
 		bot->stuck_position = tick->position;
 		bot->stuck_tick = now;
@@ -2943,7 +3761,7 @@ static void bots_bot_unstick(struct bots_bot *bot, struct bots_tick *tick)
 	{
 		tick->move_direction = bot->unstick_direction;
 		tick->moving = TRUE;
-		if (now == bot->unstick_until_tick - TICKS_PER_SECOND / 2)
+		if (now == bot->stuck_tick)
 			tick->flags |= FLAG(_unit_control_jump_bit);
 	}
 }
@@ -2983,6 +3801,7 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 {
 	struct bots_tick tick;
 	real vitality;
+	boolean carrying_flag, holds_ball;
 
 	csmemset(&tick, 0, sizeof(tick));
 	tick.skill = &bots_skills[bots_globals.skill];
@@ -3023,8 +3842,14 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 		bot->goal_kind = _bots_goal_none;
 		bot->next_look_tick = tick.now + (bot_index % 3);
 		bot->climb_until_tick = 0;
+		bot->link_index = NONE;
+		bot->link_until_tick = 0;
+		bot->link_jump_tick = 0;
 		bot->path_short = FALSE;
 		bot->escape_until_tick = 0;
+		bot->weapon_switch_tick = 0;
+		/* (stagger 1 Hz item scans across bots so 24 bots do not spike one tick) */
+		bot->item_check_tick = tick.now + (bot_index % TICKS_PER_SECOND);
 		bot->last_position = tick.position;
 		bots_level_reset(&bot->combat);
 	}
@@ -3033,8 +3858,7 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 	if (bots_distance3d(&tick.position, &bot->last_position) > 3.0f && bot->goal_kind != _bots_goal_none &&
 		tick.object->object.parent_object_index == NONE)
 	{
-		bot->path.valid = FALSE;
-		bot->path_tick = tick.now - TICKS_PER_SECOND;
+		bots_link_end(bot, TRUE);
 		bot->stuck_position = tick.position;
 	}
 	bot->last_position = tick.position;
@@ -3047,19 +3871,62 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 
 	bots_bot_look(bot, &tick);
 	tick.weapon_index = bots_current_weapon(tick.unit);
+	carrying_flag = tick.weapon_index != NONE && weapon_is_flag(tick.weapon_index);
+	holds_ball = carrying_flag && game_engine && game_engine->type == game_engine_oddball;
 	if (bot->target_player_index != NONE && tick.now - bot->target_seen_tick <= TICKS_PER_SECOND / 2)
 		bots_bot_fight(bot, &tick);
-	/* the goal, and the path to it (while fighting, only a weapon close by:
-	towards it, still facing the enemy) */
-	if (!tick.fighting || bot->goal_kind == _bots_goal_item)
+	else if (bot->combat.retreat.active)
+	{
+		if (!bots_combat_retreat_hold(&bot->combat.retreat, bots_globals.skill,
+			bots_level_retreat_shield(bot, tick.object), tick.now))
+		{
+			bot->goal_kind = _bots_goal_none;
+		}
+	}
+	/* the goal, and the path to it (while fighting, keep a CTF carrier
+	running home, a ball's carrier away from the enemies, or a nearby item
+	fetch on track) */
+	if (!tick.fighting || bot->goal_kind == _bots_goal_item || holds_ball ||
+		bot->goal_kind == _bots_goal_objective || (bot->goal_kind == _bots_goal_none && bots_objective_mode()) ||
+		(carrying_flag && game_engine && game_engine->type == game_engine_ctf))
+	{
 		bots_choose_goal(bot, bot->player_index, &tick.position, tick.fighting);
+	}
 	if (!tick.fighting)
 	{
 		bots_bot_walk(bot, &tick);
 		bots_bot_yield(bot_index, &tick);
 		bots_level_prenade(bot, &tick);
 	}
-	else if (bot->goal_kind == _bots_goal_item)
+	else if (bot->link_until_tick)
+	{
+		/* (in the middle of a jump: on over, firing) */
+		tick.moving = bots_follow_path(bot, tick.player->unit_index, &tick.position, &tick.move_direction);
+		tick.throttle_scale = 1.0f;
+	}
+	else if (carrying_flag && game_engine && game_engine->type == game_engine_ctf &&
+		bot->goal_kind == _bots_goal_objective)
+	{
+		real direction;
+
+		if (bots_follow_path(bot, tick.player->unit_index, &tick.position, &direction))
+		{
+			tick.move_direction = direction;
+			tick.moving = TRUE;
+			tick.throttle_scale = 1.0f;
+		}
+		else if (bots_distance2d(&bot->goal_point, &tick.position) > 0.35f)
+		{
+			tick.move_direction = (real)atan2(bot->goal_point.y - tick.position.y,
+				bot->goal_point.x - tick.position.x);
+			tick.moving = TRUE;
+			tick.throttle_scale = 1.0f;
+		}
+	}
+	else if ((bot->goal_kind == _bots_goal_item && !bot->combat.retreat.active) ||
+		(holds_ball && tick.target_distance > BOTS_BALL_FIGHT_DISTANCE) ||
+		(bot->goal_kind == _bots_goal_objective && !bot->combat.retreat.active &&
+			tick.target_distance > BOTS_OBJECTIVE_FIGHT_DISTANCE))
 	{
 		real direction;
 
@@ -3068,6 +3935,22 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 	}
 	bots_bot_weapons(bot, &tick);
 	bots_bot_unstick(bot, &tick);
+	/* (no other jump on the run to a link's: in the air it could not jump) */
+	if (bot->link_until_tick && !bot->link_jump_tick)
+		tick.flags &= ~(FLAG(_unit_control_jump_bit) | FLAG(_unit_control_crouch_modifier_bit));
+	if (bot->link_until_tick && bot->link_jump_tick == tick.now)
+	{
+		tick.flags |= FLAG(_unit_control_jump_bit);
+		bot->previous_control_flags &= ~FLAG(_unit_control_jump_bit);
+	}
+	/* (its legs drawn up as it comes to the ledge, as a player's are: any
+	sooner and it goes less far) */
+	else if (bot->link_until_tick && bot->link_jump_tick && bots_links_get(bot->link_index) &&
+		bots_distance2d(&bots_links_get(bot->link_index)->to, &tick.position) < BOTS_LINK_TUCK_DISTANCE &&
+		bots_unit_support_surface(bot->unit_index) == NONE)
+	{
+		tick.flags |= FLAG(_unit_control_crouch_modifier_bit);
+	}
 
 	if (tick.moving)
 	{
@@ -3123,10 +4006,12 @@ static void bots_report(void)
 	if (!count)
 		return;
 	platform_log("bots: tick %ld, %ld bots (%s): searches %ld (%ld failed, %ld short, %ld full, %ld unavoided, "
-		"%ld unsmoothed), stuck %ld (goals given up %ld), kills/deaths%s", now, count,
+		"%ld unsmoothed), stuck %ld (goals given up %ld), jumped or teleported over %ld times (%ld missed), "
+		"kills/deaths%s", now, count,
 		bots_skills[bots_globals.skill].name, bots_globals.searches, bots_globals.search_failures,
 		bots_globals.search_partials, bots_globals.search_overflows, bots_globals.search_unavoided,
-		bots_globals.search_unsmoothed, bots_globals.stuck_events, bots_globals.stuck_giveups, line);
+		bots_globals.search_unsmoothed, bots_globals.stuck_events, bots_globals.stuck_giveups,
+		bots_globals.links_taken, bots_globals.links_missed, line);
 	{
 		long const *counts = bots_globals.combat_counts;
 
@@ -3170,6 +4055,7 @@ void bots_update_actions(struct player_action *actions)
 			bots_globals.skill = bots_skill();
 			bots_globals.tick_searches = 0;
 			bots_paths_scan();
+			bots_paths_find_links();
 		}
 		bot_index = player->network_player_data.machine_index - BOTS_FIRST_MACHINE;
 		bot = &bots_globals.bots[bot_index];

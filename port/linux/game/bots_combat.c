@@ -146,6 +146,60 @@ int bots_combat_unzoomed_holds_fire(float distance)
 	return distance > 10.0f;
 }
 
+int bots_combat_explosive_too_close(short skill, float distance)
+{
+	return skill >= _bots_skill_normal && distance < 3.0f;
+}
+
+float bots_combat_weapon_score(short skill, short value, float weapon_range, float distance, int fighting,
+	int explosive, int sniper, float loaded)
+{
+	float score;
+
+	if (value < 0)
+		return -100.0f;
+	if (skill <= _bots_skill_recruit)
+		return 0.0f;
+	if (skill == _bots_skill_easy)
+		return fighting && explosive && distance < 4.5f ? -12.0f : 0.0f;
+	score = (float)value;
+	if (!fighting)
+	{
+		if (loaded < 0.15f)
+			score -= 1.5f;
+		return score;
+	}
+	if (explosive && distance < 4.5f)
+		score -= 12.0f;
+	if (weapon_range <= 3.0f)
+	{
+		if (distance < 5.5f)
+			score += 3.0f;
+		else if (distance > 10.0f)
+		{
+			float penalty = 0.45f * (distance - 10.0f);
+
+			score -= penalty > 8.0f ? 8.0f : penalty;
+		}
+	}
+	else if (sniper)
+	{
+		if (distance < 5.5f)
+			score -= 4.5f;
+		else if (distance > 14.0f)
+			score += 2.5f;
+	}
+	else if (weapon_range > 0.0f && distance > weapon_range * 1.6f)
+	{
+		float penalty = 0.25f * (distance - weapon_range * 1.6f);
+
+		score -= penalty > 4.0f ? 4.0f : penalty;
+	}
+	if (loaded <= 0.0f)
+		score -= 3.0f;
+	return score;
+}
+
 /* ---------- blows */
 
 int bots_combat_melee(short skill, float distance, int cooldown_over, int back_turned, float target_shield,
@@ -267,6 +321,22 @@ int bots_combat_prenade(short skill, float seconds_unseen, float distance, int h
 		random < chance;
 }
 
+int bots_combat_grenade_safe(short skill, float nearest_ally_distance)
+{
+	if (nearest_ally_distance < 0.0f || skill <= _bots_skill_recruit)
+		return 1;
+	if (skill == _bots_skill_easy)
+		return nearest_ally_distance >= 1.5f;
+	return nearest_ally_distance >= 3.5f;
+}
+
+float bots_combat_unstick_offset(short stuck_count, float random)
+{
+	float sign = random < 0.5f ? -1.0f : 1.0f;
+
+	return sign * (stuck_count >= 2 ? 2.3561945f : 1.5707963f);
+}
+
 /* ---------- moving in a fight */
 
 float bots_combat_confidence(float own_shield, float own_body, float target_shield, float target_body,
@@ -311,7 +381,7 @@ int bots_combat_retreat_step(struct bots_combat_retreat *state, short skill, flo
 	{
 		long length = now - state->started;
 
-		if (length >= 7 * TICKS || (length >= shortest && (own_shield >= 0.95f || confidence >= 0.6f)) ||
+		if (length < 0 || length >= 7 * TICKS || (length >= shortest && (own_shield >= 0.95f || confidence >= 0.6f)) ||
 			threshold <= 0.0f)
 		{
 			state->active = 0;
@@ -339,6 +409,25 @@ int bots_combat_retreat_step(struct bots_combat_retreat *state, short skill, flo
 	state->active = 1;
 	state->started = now;
 	*started = 1;
+	return 1;
+}
+
+int bots_combat_retreat_hold(struct bots_combat_retreat *state, short skill, float own_shield, long now)
+{
+	long shortest = skill >= _bots_skill_heroic ? 3 * TICKS : 2 * TICKS;
+	long length;
+
+	if (!state->active)
+		return 0;
+	length = now - state->started;
+	if (length < 0 || length >= 7 * TICKS || (length >= shortest && own_shield >= 0.95f) ||
+		bots_combat_retreat_threshold(skill) <= 0.0f)
+	{
+		state->active = 0;
+		state->next_allowed = now + 6 * TICKS;
+		state->low_since = -1;
+		return 0;
+	}
 	return 1;
 }
 
@@ -461,7 +550,7 @@ int bots_combat_crouch_step(struct bots_combat_crouch *state, short skill, long 
 	return 1;
 }
 
-/* ---------- roaming */
+/* ---------- roaming and objectives */
 
 float bots_combat_hunt_chance(short skill)
 {
@@ -485,4 +574,24 @@ float bots_combat_high_ground(short skill, float height_above)
 		return credit < 6.0f ? credit : 6.0f;
 	}
 	return 0.0f;
+}
+
+float bots_combat_king_seek_chance(short skill)
+{
+	if (skill <= _bots_skill_recruit)
+		return 0.6f;
+	if (skill == _bots_skill_easy)
+		return 0.75f;
+	return 0.9f;
+}
+
+float bots_combat_objective_target_bonus(short skill, int has_flag, int on_hill)
+{
+	float bonus = has_flag ? 12.0f : on_hill ? 6.0f : 0.0f;
+
+	if (skill <= _bots_skill_recruit)
+		return 0.0f;
+	if (skill == _bots_skill_easy)
+		return bonus * 0.5f;
+	return bonus;
 }
