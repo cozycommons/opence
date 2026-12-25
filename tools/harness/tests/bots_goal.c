@@ -43,7 +43,7 @@ static struct player_datum the_player;
 static struct unit_datum the_unit;
 static struct item_datum the_item;
 static struct bots_bot bot;
-static real_point3d here, objective;
+static real_point3d here, the_objective;
 static long now_tick, picks;
 static boolean objective_exists, objective_chosen, carrying;
 
@@ -55,9 +55,9 @@ static boolean objective_exists, objective_chosen, carrying;
 #define object_get(object_index) (&the_item)
 #define object_try_and_get_and_verify_type(object_index, mask) ((object_index) == NONE ? NULL : &the_item)
 #define bots_unit_carrying_flag(player) carrying
-#define bots_ctf_capture_point(player, point) (*(point) = objective, TRUE)
-#define bots_king_active_hill(position, point) (*(point) = objective, objective_exists)
-#define bots_objective_point(player, mode, point) (*(point) = objective, objective_exists)
+#define bots_ctf_capture_point(player, point) (*(point) = the_objective, TRUE)
+#define bots_king_active_hill(position, point) (*(point) = the_objective, objective_exists)
+#define bots_objective_point(player, mode, point) (*(point) = the_objective, objective_exists)
 #define bots_item_set_unreachable(the_bot, item) ((void)0)
 #define bots_find_item(the_bot, unit, position, radius) NONE
 
@@ -79,7 +79,7 @@ static void bots_pick_roam_goal(struct bots_bot *the_bot, real_point3d const *po
 	picks++;
 	if (objective_exists && objective_chosen)
 	{
-		bots_set_objective_point(the_bot, &objective);
+		bots_set_objective_point(the_bot, &the_objective);
 		return;
 	}
 	the_bot->hunting = FALSE;
@@ -94,8 +94,8 @@ static void begin(long mode)
 	the_player.unit_index = 0;
 	the_item.object.parent_object_index = NONE;
 	here.x = here.y = here.z = 0.0f;
-	objective.x = 100.0f;
-	objective.y = objective.z = 0.0f;
+	the_objective.x = 100.0f;
+	the_objective.y = the_objective.z = 0.0f;
 	objective_exists = objective_chosen = TRUE;
 	carrying = FALSE;
 	now_tick = 1000;
@@ -150,7 +150,7 @@ int main(int argc, char **argv)
 	{
 		begin(game_engine_ctf);
 		ticks(1);
-		objective.y = 30.0f;
+		the_objective.y = 30.0f;
 		ticks(4 * TICKS_PER_SECOND);
 		CHECK(picks == 1 && bot.goal_point.y == 30.0f, "it does not follow a flag that moved");
 		objective_exists = FALSE;
@@ -161,9 +161,9 @@ int main(int argc, char **argv)
 	CASE("floors")
 	{
 		begin(game_engine_king);
-		objective.z = 4.0f;
+		the_objective.z = 4.0f;
 		ticks(1);
-		here = objective;
+		here = the_objective;
 		here.z = 0.0f;
 		ticks(10);
 		CHECK(picks == 1, "below the hill counts as there");
