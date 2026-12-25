@@ -1311,6 +1311,8 @@ void hud_messaging_port_print_kill(
 			ustrncpy(message->text, message_text, NUMBEROF(message->text));
 			message->text[NUMBEROF(message->text) - 1] = 0;
 			message->item_definition_index = NONE;
+			/* (a pickup that takes this line's place counts from none) */
+			message->quantity = 0;
 			message->time = game_time_get();
 			message->valid = TRUE;
 			message->magic_number = hud_messaging_globals->magic_number++;
