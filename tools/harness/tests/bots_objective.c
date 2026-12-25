@@ -44,6 +44,7 @@ struct bots_bot
 	real unstick_direction, strafe_sign;
 	struct { boolean valid; } path;
 	unsigned long random;
+	long link_until_tick;
 };
 struct bots_tick
 {
@@ -93,6 +94,7 @@ static long picks, unreachable;
 #define bots_combat_strafe_ticks(skill, random) 10
 #define bots_item_set_unreachable(bot, item) (unreachable++)
 #define bots_pick_roam_goal(bot, position) (picks++)
+#define bots_link_end(bot, arrived) ((bot)->link_until_tick = 0)
 
 static boolean object_iterator_next(struct object_iterator *iterator)
 {

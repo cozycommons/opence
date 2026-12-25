@@ -45,6 +45,7 @@ static struct item_datum the_item;
 static struct bots_bot bot;
 static real_point3d here, the_objective;
 static long now_tick, picks;
+static real item_radius;
 static boolean objective_exists, objective_chosen, carrying;
 
 #define game_time_get() now_tick
@@ -59,7 +60,7 @@ static boolean objective_exists, objective_chosen, carrying;
 #define bots_king_active_hill(position, point) (*(point) = the_objective, objective_exists)
 #define bots_objective_point(player, mode, point) (*(point) = the_objective, objective_exists)
 #define bots_item_set_unreachable(the_bot, item) ((void)0)
-#define bots_find_item(the_bot, unit, position, radius) NONE
+#define bots_find_item(the_bot, unit, position, radius) (item_radius = (radius), NONE)
 
 /* (each floor, 4 units high, a surface) */
 static long bots_surface_below(real_point3d const *point, real_point3d *ground)
@@ -184,6 +185,32 @@ int main(int argc, char **argv)
 		carrying = TRUE;
 		ticks(1);
 		CHECK(bot.goal_kind != _bots_goal_item, "with the ball, it goes on to the weapon");
+		return 0;
+	}
+	/* an enemy just seen is followed, but not off the way to an objective;
+	nor is a weapon far off */
+	CASE("enemy-seen")
+	{
+		for (index = 0; index < 4; index++)
+		{
+			long mode = index < 3 ? modes[index] : game_engine_slayer;
+
+			begin(mode);
+			objective_exists = index < 3;
+			ticks(1);
+			bot.target_player_index = 1;
+			bot.target_last_surface_index = 0;
+			bot.target_last_position.x = 5.0f;
+			bot.target_seen_tick = now_tick;
+			ticks(2 * TICKS_PER_SECOND);
+			if (index < 3)
+			{
+				CHECK(bot.goal_kind == _bots_goal_objective, "mode %ld: it leaves its way for an enemy", mode);
+				CHECK(item_radius <= 5.0f, "mode %ld: it leaves its way for a weapon %.0f off", mode, item_radius);
+			}
+			else
+				CHECK(bot.goal_kind != _bots_goal_roam, "an enemy just seen is not followed");
+		}
 		return 0;
 	}
 	fprintf(stderr, "no case %s\n", case_name);
