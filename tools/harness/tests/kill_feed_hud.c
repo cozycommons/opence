@@ -388,7 +388,9 @@ int main(int argc, char **argv)
 		struct hud_messaging_datum_definition *datum = &hud_messaging_globals->message_data[0];
 		int slot, found = 0;
 
-		hud_add_item_message(0, 42, 32, 0);
+		/* a pickup in every slot, then all of them gone */
+		for (slot = 0; slot < NUMBER_OF_HUD_MESSAGES_PER_DATUM; slot++)
+			hud_add_item_message(0, 50 + slot, 32, 0);
 		for (slot = 0; slot < NUMBER_OF_HUD_MESSAGES_PER_DATUM; slot++)
 			datum->messages[slot].valid = FALSE;
 		for (slot = 0; slot < NUMBER_OF_HUD_MESSAGES_PER_DATUM / 2; slot++)
