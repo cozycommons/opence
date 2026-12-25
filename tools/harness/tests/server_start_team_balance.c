@@ -11,6 +11,8 @@ dedicated server, four of ten players downloading Frycook left the six who
 started on one team. The players who start are now evened as the lobby's
 are, before the settings go out; with nobody held, or with the balance off,
 the teams are as the lobby had them.
+A machine with no player yet (it connected as the countdown ran out) is left
+out of the start too: told to load, it watched the game with nobody in it.
 test_server_start_team_balance.py takes the constants (config.inc) and the
 code (under_test.inc).
 */
@@ -133,6 +135,23 @@ static boolean network_game_server_client_machine_is_joined_to_game(struct netwo
 	return machine->connection != NULL && machine->machine_index != NONE;
 }
 
+static boolean network_game_server_client_machine_is_local(struct network_game_server *s,
+	struct network_game_server_client_machine *machine)
+{
+	return machine == &s->client_machines[0];
+}
+static boolean network_game_server_machine_has_players(struct network_game_server *s, long machine_index)
+{
+	long index;
+
+	for (index = 0; index < MAXIMUM_NETWORK_PLAYER_COUNT; index++)
+	{
+		if (network_player_is_valid(&s->game.players[index]) && s->game.players[index].machine_index == machine_index)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 /* the settings the machines are sent: the teams as they go out */
 static int settings_sent;
 static struct network_player sent_players[MAXIMUM_NETWORK_PLAYER_COUNT];
@@ -150,10 +169,12 @@ static struct network_message *create_network_game_message(short type, void cons
 	(void)type; (void)packet; (void)size;
 	return &message;
 }
+static int told[MAXIMUM_NETWORK_MACHINE_COUNT];
 static boolean network_game_server_send_message_to_client_machine(struct network_game_server *s,
 	struct network_game_server_client_machine *machine, struct network_message *m)
 {
-	(void)s; (void)machine; (void)m;
+	(void)s; (void)m;
+	told[machine->machine_index]++;
 	return TRUE;
 }
 
@@ -252,6 +273,19 @@ int main(int argc, char **argv)
 		sent_teams(count);
 		CHECK(count[0] == 5 && count[1] == 1, "the balance was off, yet the teams went out %d red and %d blue",
 			count[0], count[1]);
+	}
+	else if (!strcmp(name, "no-player-not-told"))
+	{
+		/* the last machine's player is not in yet: it is not told to load,
+		and the server's own machine, which never has one, is */
+		lobby("rbr", TRUE);
+		memset(&server.game.players[2], NONE, sizeof(server.game.players[2]));
+		server.game.player_count--;
+		CHECK(network_game_server_start_network_game(&server), "the game did not start");
+		CHECK(told[0] == 1 && told[1] == 1 && told[2] == 1, "a machine in the game was not told to load");
+		CHECK(!network_game_server_map_pending[0] && !network_game_server_map_pending[1],
+			"a machine in the game was left out of the start");
+		CHECK(told[3] == 0 && network_game_server_map_pending[3], "a machine with no player was told to load");
 	}
 	else if (!strcmp(name, "nobody-held"))
 	{

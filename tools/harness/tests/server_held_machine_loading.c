@@ -329,6 +329,23 @@ int main(int argc, char **argv)
 		CHECK(queued[HELD] == 1 && !network_game_server_map_pending[HELD] && network_game_server_held_player_count == 0,
 			"it did not join in progress (%d players queued)", queued[HELD]);
 	}
+	else if (!strcmp(name, "no-player-asks-on"))
+	{
+		/* left out for having no player yet: not started with nobody in it
+		once the game has begun, but given the time to ask for its player
+		that a machine joining then has, however long the others loaded */
+		started_without(HELD);
+		needs_map[HELD] = FALSE;
+		network_game_server_held_player_count = 0;
+		network_game_server_client_machine_join_times[HELD] = now;
+		now += 2 * NETWORK_GAME_SERVER_PLAYERLESS_MACHINE_TIMEOUT;
+		host_loaded();
+		CHECK(started == 1, "the game waited for a machine with no player");
+		network_game_server_release_map_fetchers(&server);
+		CHECK(started_late[HELD] == 0 && queued[HELD] == 0, "it was started with nobody in it");
+		CHECK(!network_game_server_map_pending[HELD], "it is still left out");
+		CHECK(network_game_server_client_machine_join_times[HELD] == now, "it has no time left to ask for its player");
+	}
 	else if (!strcmp(name, "told-machine-waited-for"))
 	{
 		/* a machine told to load is still waited for */

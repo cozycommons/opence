@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from harness import CHECK_FAILED, build, constant, enum_with, function, mutated, read, run  # noqa: E402
 
 CASES = ['need-ended-not-loading', 'need-ended-check-complete', 'need-ended-not-timed-out', 'need-ended-joins-late',
-         'told-machine-waited-for', 'told-machine-timed-out', 'still-downloading']
+         'told-machine-waited-for', 'told-machine-timed-out', 'still-downloading', 'no-player-asks-on']
 FUNCTIONS = ('network_game_server_client_machine_is_joined_to_game', 'network_game_server_discard_held_players',
              'network_game_server_queue_held_players', 'network_game_server_release_map_fetchers',
              'network_game_server_client_machine_game_loading_complete',
@@ -32,6 +32,9 @@ NEGATIVE_CONTROLS = {
                           'network_game_server_idle_pregame_tasks', 'told-machine-timed-out'),
     'released-in-pregame': (('\t\tif (server->state != _network_game_server_state_ingame)\n\t\t\tcontinue;\n', ''),
                             'network_game_server_release_map_fetchers', 'need-ended-joins-late'),
+    'started-with-nobody': (('network_game_server_client_machine_join_times[machine_index] = system_milliseconds();',
+                             'network_game_server_start_late_joiner(server, machine);'),
+                            'network_game_server_release_map_fetchers', 'no-player-asks-on'),
 }
 
 

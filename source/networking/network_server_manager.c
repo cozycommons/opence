@@ -885,9 +885,9 @@ static long network_game_server_kicked_address_next;
 added no player this long after holds the lobby's countdown (a machine's
 player is asked for as it joins) */
 static unsigned long network_game_server_client_machine_join_times[MAXIMUM_NETWORK_MACHINE_COUNT];
-/* port: a machine still downloading the map when the game started. It is
-not sent the start with the others. Once the download is done it is started
-then, in progress if the game has begun. */
+/* port: a machine still downloading the map when the game started, or with no
+player yet. It is not sent the start with the others. Once the download is
+done and its players are in it is started, in progress. */
 static boolean network_game_server_map_pending[MAXIMUM_NETWORK_MACHINE_COUNT];
 /* port: those machines' players, taken out of the game the others start, and
 put back when the download is done (they spawn then, not before) */
@@ -2216,6 +2216,18 @@ boolean network_game_server_start_network_game(
 						machine->machine_index);
 					continue;
 				}
+				/* port: nor is one whose player is not in yet (it connected
+				as the countdown ran out): told to load, it stopped asking for
+				its player and watched the game with nobody in it. It goes on
+				asking, and joins in progress. */
+				if (!network_game_server_client_machine_is_local(server, machine) &&
+					!network_game_server_machine_has_players(server, machine->machine_index))
+				{
+					network_game_server_map_pending[machine_index] = TRUE;
+					network_event("machine #%d has no player yet; it joins once the game has begun",
+						machine->machine_index);
+					continue;
+				}
 				network_game_server_map_pending[machine_index] = FALSE;
 				if (!network_game_server_send_message_to_client_machine(server, machine, message))
 					told = FALSE;
@@ -3479,9 +3491,10 @@ static void network_game_server_release_map_fetchers(
 			continue;
 		}
 		/* (one that had no players added before the start has none held: it
-		starts now, and its add request is queued as any late joiner's) */
+		is still asking for them, and starts once they are in, as any late
+		joiner does. It has the time to ask that one joining now has.) */
 		if (!network_game_server_queue_held_players(server, machine_index))
-			network_game_server_start_late_joiner(server, machine);
+			network_game_server_client_machine_join_times[machine_index] = system_milliseconds();
 	}
 }
 
