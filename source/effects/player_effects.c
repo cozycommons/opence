@@ -372,17 +372,26 @@ void player_effect_dispose(
 	return;
 }
 
+/* port: (player_effect_get_camera_effect_matrix,
+player_effect_get_screen_flash, player_effect_get_damage_indicators): a
+network co-op host's checkpoint can come back in the same tick */
+void player_effect_port_forget_tick(
+	void)
+{
+	csmemset(camera_effect_of_tick, 0, sizeof(camera_effect_of_tick));
+	csmemset(screen_flash_of_tick, 0, sizeof(screen_flash_of_tick));
+	csmemset(damage_indicators_of_tick, 0, sizeof(damage_indicators_of_tick));
+
+	return;
+}
+
 void player_effect_initialize_for_new_map(
 	void)
 {
 	csmemset(player_effect_globals, 0, sizeof(struct player_effect_globals_definition));
 	player_effect_globals->screen_fade.ticks = NONE;
 	player_effect_globals->reference_time = game_time_get();
-	/* port: (player_effect_get_camera_effect_matrix,
-	player_effect_get_screen_flash, player_effect_get_damage_indicators) */
-	csmemset(camera_effect_of_tick, 0, sizeof(camera_effect_of_tick));
-	csmemset(screen_flash_of_tick, 0, sizeof(screen_flash_of_tick));
-	csmemset(damage_indicators_of_tick, 0, sizeof(damage_indicators_of_tick));
+	player_effect_port_forget_tick(); /* port */
 
 	return;
 }

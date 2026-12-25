@@ -71,6 +71,8 @@ void player_effect_port_screen_fade_set(
 (network co-op keeps a client's in step with the host's) */
 boolean player_effect_port_scripted_active(void);
 void player_effect_port_scripted_end(void);
+/* port: forgets what the tick's first frame made, as a game state is loaded */
+void player_effect_port_forget_tick(void);
 void player_effect_get_damage_indicators(
 	short local_player_index,
 	byte *damage_indicators);

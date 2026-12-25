@@ -506,6 +506,25 @@ int main(int argc, char **argv)
 		return 0;
 	}
 
+	/* A network co-op host's revert can put back a checkpoint in the tick
+	already drawn: its counts are shown, not the ones drawn before it. */
+	CASE("same-tick-revert")
+	{
+		byte indicators[NUMBER_OF_DAMAGE_INDICATORS];
+
+		reset_world(200);
+		player_effect_get(0)->damage_indicator_ticks[0] = 29;
+		advance_tick(1);
+		player_effect_get_damage_indicators(0, indicators);
+		CHECK(indicators[0] == 29, "first frame showed %u", (unsigned)indicators[0]);
+		player_effect_port_forget_tick();
+		player_effect_get(0)->damage_indicator_ticks[0] = 30;
+		sub_frame();
+		player_effect_get_damage_indicators(0, indicators);
+		CHECK(indicators[0] == 30, "the reverted tick showed %u", (unsigned)indicators[0]);
+		return 0;
+	}
+
 	/* Split screen: each local player keeps independent flash and indicator caches. */
 	CASE("split-screen")
 	{

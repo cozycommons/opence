@@ -19,11 +19,13 @@ CASES = [
     "scripted-fade",
     "pause",
     "map-change-and-checkpoint",
+    "same-tick-revert",
     "split-screen",
 ]
 
 FUNCTIONS = (
     "player_effect_get",
+    "player_effect_port_forget_tick",
     "player_effect_initialize_for_new_map",
     "player_effect_screen_fade_in",
     "player_effect_screen_fade_out",
@@ -36,6 +38,13 @@ FUNCTIONS = (
 
 # Each fault simulates the pre-fix bug or a broken edge-case guard and names the case that must catch it.
 NEGATIVE_CONTROLS = {
+    # A checkpoint restored in the same tick keeps the arrows of the frames before it.
+    "revert-keeps-the-tick": (
+        (("player_effect_port_forget_tick",
+          "csmemset(damage_indicators_of_tick, 0, sizeof(damage_indicators_of_tick));",
+          ""),),
+        "same-tick-revert",
+    ),
     # Pre-fix screen flash: never reuse the tick's first frame, so frames 1..3 show the next tick's level.
     "flash-no-tick-cache": (
         (("player_effect_get_screen_flash",
@@ -131,6 +140,13 @@ def generated(faults=()):
 
     code = globals_block + "\n" + "\n".join(texts[name] for name in FUNCTIONS) + "\n"
     return (("config.inc", config), ("under_test.inc", code))
+
+
+def test_forgotten_on_load():
+    """game_state.c forgets the tick's effects before a game state is loaded."""
+    game_state = read("source/saved games/game_state.c")
+    procs = game_state[game_state.index("before_load_procs[] ="):]
+    assert "player_effect_port_forget_tick," in procs[:procs.index("};")]
 
 
 @pytest.mark.parametrize("case", CASES)
