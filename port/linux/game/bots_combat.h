@@ -76,6 +76,15 @@ VETERAN 0.25 to 0.35, LEGENDARY 0.15 to 0.22), holding its fire meanwhile past
 int bots_combat_zooms(short skill, float distance);
 long bots_combat_rescope_ticks(short skill, float random);
 int bots_combat_unzoomed_holds_fire(float distance);
+/* EXPLOSIVE SAFETY (NORMAL and up): hold fire on a rocket or fuel rod below
+3 units so the bot does not kill itself at point blank */
+int bots_combat_explosive_too_close(short skill, float distance);
+/* WEAPON CHOICE: how suitable a carried weapon is right now (higher wins).
+RECRUIT never switches proactively (0); EASY only switches off an explosive
+at point blank (< 4.5 units); NORMAL and up score value, range fit, sniper/
+shotgun distance, point-blank explosives and an empty magazine */
+float bots_combat_weapon_score(short skill, short value, float weapon_range, float distance, int fighting,
+	int explosive, int sniper, float loaded);
 
 /* ---------- blows */
 

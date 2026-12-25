@@ -146,6 +146,60 @@ int bots_combat_unzoomed_holds_fire(float distance)
 	return distance > 10.0f;
 }
 
+int bots_combat_explosive_too_close(short skill, float distance)
+{
+	return skill >= _bots_skill_normal && distance < 3.0f;
+}
+
+float bots_combat_weapon_score(short skill, short value, float weapon_range, float distance, int fighting,
+	int explosive, int sniper, float loaded)
+{
+	float score;
+
+	if (value < 0)
+		return -100.0f;
+	if (skill <= _bots_skill_recruit)
+		return 0.0f;
+	if (skill == _bots_skill_easy)
+		return fighting && explosive && distance < 4.5f ? -12.0f : 0.0f;
+	score = (float)value;
+	if (!fighting)
+	{
+		if (loaded < 0.15f)
+			score -= 1.5f;
+		return score;
+	}
+	if (explosive && distance < 4.5f)
+		score -= 12.0f;
+	if (weapon_range <= 3.0f)
+	{
+		if (distance < 5.5f)
+			score += 3.0f;
+		else if (distance > 10.0f)
+		{
+			float penalty = 0.45f * (distance - 10.0f);
+
+			score -= penalty > 8.0f ? 8.0f : penalty;
+		}
+	}
+	else if (sniper)
+	{
+		if (distance < 5.5f)
+			score -= 4.5f;
+		else if (distance > 14.0f)
+			score += 2.5f;
+	}
+	else if (weapon_range > 0.0f && distance > weapon_range * 1.6f)
+	{
+		float penalty = 0.25f * (distance - weapon_range * 1.6f);
+
+		score -= penalty > 4.0f ? 4.0f : penalty;
+	}
+	if (loaded <= 0.0f)
+		score -= 3.0f;
+	return score;
+}
+
 /* ---------- blows */
 
 int bots_combat_melee(short skill, float distance, int cooldown_over, int back_turned, float target_shield,

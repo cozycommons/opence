@@ -228,6 +228,43 @@ int main(int argc, char **argv)
 				"level %d zooms again no sooner than the one below", skill + 1);
 		CHECK(!bots_combat_unzoomed_holds_fire(10.0f) && bots_combat_unzoomed_holds_fire(10.5f),
 			"unzoomed, the fire is not held past 10 units");
+		CHECK(!bots_combat_explosive_too_close(_bots_skill_easy, 1.0f) &&
+			bots_combat_explosive_too_close(_bots_skill_normal, 2.5f) &&
+			!bots_combat_explosive_too_close(_bots_skill_legendary, 3.5f),
+			"explosive close-range safety is not normal+ below 3 units");
+		return 0;
+	}
+	/* weapon selection: recruit stays put, easy only drops point-blank
+	explosives, normal+ picks the better or range-appropriate weapon */
+	CASE("weapons")
+	{
+		CHECK(bots_combat_weapon_score(_bots_skill_recruit, 9, 12.0f, 2.0f, 1, 1, 0, 1.0f) == 0.0f &&
+			bots_combat_weapon_score(_bots_skill_recruit, 7, 9.0f, 20.0f, 0, 0, 0, 1.0f) == 0.0f,
+			"recruit proactively scores weapons");
+		CHECK(bots_combat_weapon_score(_bots_skill_easy, 9, 12.0f, 2.0f, 1, 1, 0, 1.0f) < -10.0f &&
+			bots_combat_weapon_score(_bots_skill_easy, 7, 9.0f, 20.0f, 0, 0, 0, 1.0f) == 0.0f,
+			"easy does not limit swaps to point-blank explosives");
+		CHECK(bots_combat_weapon_score(_bots_skill_normal, 7, 9.0f, 0.0f, 0, 0, 0, 1.0f) >
+			bots_combat_weapon_score(_bots_skill_normal, 6, 7.0f, 0.0f, 0, 0, 0, 1.0f) + 0.9f,
+			"normal does not prefer pistol over assault rifle out of combat");
+		CHECK(bots_combat_weapon_score(_bots_skill_normal, 8, 2.0f, 3.0f, 1, 0, 0, 1.0f) >
+			bots_combat_weapon_score(_bots_skill_normal, 7, 9.0f, 3.0f, 1, 0, 0, 1.0f) + 1.5f,
+			"normal does not prefer shotgun up close");
+		CHECK(bots_combat_weapon_score(_bots_skill_normal, 7, 9.0f, 18.0f, 1, 0, 0, 1.0f) >
+			bots_combat_weapon_score(_bots_skill_normal, 8, 2.0f, 18.0f, 1, 0, 0, 1.0f) + 1.5f,
+			"normal does not switch off shotgun at long range");
+		CHECK(bots_combat_weapon_score(_bots_skill_heroic, 6, 7.0f, 3.0f, 1, 0, 0, 1.0f) >
+			bots_combat_weapon_score(_bots_skill_heroic, 8, 18.0f, 3.0f, 1, 0, 1, 1.0f) + 1.5f,
+			"heroic keeps sniper rifle out at point blank");
+		CHECK(bots_combat_weapon_score(_bots_skill_heroic, 8, 18.0f, 20.0f, 1, 0, 1, 1.0f) >
+			bots_combat_weapon_score(_bots_skill_heroic, 7, 9.0f, 20.0f, 1, 0, 0, 1.0f) + 1.5f,
+			"heroic does not prefer sniper rifle at long range");
+		CHECK(bots_combat_weapon_score(_bots_skill_normal, 6, 7.0f, 3.0f, 1, 0, 0, 1.0f) >
+			bots_combat_weapon_score(_bots_skill_normal, 9, 12.0f, 3.0f, 1, 1, 0, 1.0f) + 1.5f,
+			"normal keeps rocket launcher out at point blank");
+		CHECK(bots_combat_weapon_score(_bots_skill_normal, 6, 7.0f, 8.0f, 1, 0, 0, 1.0f) >
+			bots_combat_weapon_score(_bots_skill_normal, 7, 9.0f, 8.0f, 1, 0, 0, 0.0f) + 1.5f,
+			"normal does not swap off an empty magazine to a loaded backup");
 		return 0;
 	}
 	/* blows: RECRUIT at point blank, now and then; HEROIC and up when it

@@ -326,6 +326,7 @@ struct bots_bot
 	long grenade_tick;
 	long melee_tick;
 	long item_check_tick;
+	long weapon_switch_tick;
 
 	/* the buttons held last tick (a press is a tick held, then released) */
 	unsigned long previous_control_flags;
@@ -548,18 +549,18 @@ static long bots_current_weapon(struct unit_datum *unit)
 	return unit->unit.weapon_object_indices[unit->unit.current_weapon_index];
 }
 
-/* whether a weapon has no rounds left (one with magazines) */
+/* whether a weapon has no rounds left (magazines or depleted plasma battery) */
 static boolean bots_weapon_empty(long weapon_index)
 {
 	struct weapon_datum *weapon = weapon_get(weapon_index);
 	struct weapon_definition *definition = weapon_definition_get(weapon->definition_index);
 
 	if (definition->weapon.magazines.count <= 0)
-		return FALSE;
+		return TEST_FLAG(definition->weapon.flags, _weapon_cannot_fire_at_maximum_age_bit) && weapon->weapon.age >= 1.0f;
 	return weapon->weapon.magazines[0].rounds_loaded + weapon->weapon.magazines[0].rounds_total <= 0;
 }
 
-/* how full the weapon's magazine is, 0 to 1 (1 for one without) */
+/* how full the weapon's magazine or battery is, 0 to 1 */
 static real bots_weapon_loaded(long weapon_index)
 {
 	struct weapon_datum *weapon = weapon_get(weapon_index);
@@ -567,11 +568,33 @@ static real bots_weapon_loaded(long weapon_index)
 	struct weapon_magazine_definition *magazine;
 
 	if (definition->weapon.magazines.count <= 0)
+	{
+		if (TEST_FLAG(definition->weapon.flags, _weapon_cannot_fire_at_maximum_age_bit))
+			return PIN(1.0f - weapon->weapon.age, 0.0f, 1.0f);
 		return 1.0f;
+	}
 	magazine = TAG_BLOCK_GET_ELEMENT(&definition->weapon.magazines, 0, struct weapon_magazine_definition);
 	if (magazine->rounds_loaded_maximum <= 0)
 		return 1.0f;
 	return (real)weapon->weapon.magazines[0].rounds_loaded / (real)magazine->rounds_loaded_maximum;
+}
+
+/* whether a magazine weapon has reserve rounds and is below threshold full */
+static boolean bots_weapon_can_reload(long weapon_index, real threshold)
+{
+	struct weapon_datum *weapon = weapon_get(weapon_index);
+	struct weapon_definition *definition = weapon_definition_get(weapon->definition_index);
+	struct weapon_magazine_definition *magazine;
+
+	if (definition->weapon.magazines.count <= 0 || weapon->weapon.magazines[0].rounds_total <= 0)
+		return FALSE;
+	magazine = TAG_BLOCK_GET_ELEMENT(&definition->weapon.magazines, 0, struct weapon_magazine_definition);
+	if (magazine->rounds_loaded_maximum <= 0 ||
+		weapon->weapon.magazines[0].rounds_loaded >= magazine->rounds_loaded_maximum)
+	{
+		return FALSE;
+	}
+	return (real)weapon->weapon.magazines[0].rounds_loaded < (real)magazine->rounds_loaded_maximum * threshold;
 }
 
 /* the speed of the weapon's projectile (world units a tick; 0 for one
@@ -700,6 +723,7 @@ struct bots_weapon_kind
 	boolean precision;
 	boolean sniper;
 	boolean blooms;
+	boolean explosive;
 };
 
 static struct
@@ -728,6 +752,11 @@ static struct bots_weapon_kind const *bots_weapon_kind(long definition_index)
 	kind->range = bots_weapon_range_compute(definition_index);
 	kind->projectile_speed = bots_projectile_speed_compute(definition_index);
 	bots_weapon_aim_compute(definition_index, &kind->precision, &kind->sniper, &kind->blooms);
+	{
+		char const *name = tag_get_name(definition_index);
+
+		kind->explosive = name && (strstr(name, "rocket") || strstr(name, "fuel rod") || strstr(name, "plasma_cannon"));
+	}
 	return kind;
 }
 
@@ -2471,6 +2500,8 @@ static boolean bots_level_may_fire(struct bots_bot *bot, struct bots_tick *tick)
 	if (tick->weapon_index == NONE || tick->object->object.parent_object_index != NONE)
 		return TRUE;
 	kind = bots_weapon_kind(weapon_get(tick->weapon_index)->definition_index);
+	if (kind->explosive && bots_combat_explosive_too_close(skill, tick->target_distance))
+		return FALSE;
 	if (kind->sniper)
 	{
 		boolean zooms = bots_combat_zooms(skill, tick->target_distance);
@@ -3029,7 +3060,7 @@ static void bots_bot_walk(struct bots_bot *bot, struct bots_tick *tick)
 			}
 		}
 	}
-	if (tick->weapon_index != NONE && bots_weapon_loaded(tick->weapon_index) < 0.4f &&
+	if (tick->weapon_index != NONE && bots_weapon_can_reload(tick->weapon_index, 0.75f) &&
 		tick->now - bot->target_seen_tick > TICKS_PER_SECOND * 2)
 	{
 		tick->flags |= FLAG(_unit_control_weapon_reload_bit);
@@ -3081,18 +3112,59 @@ players_update_before_game's player_handle_weapon_swap), let go now and
 then, so that a second swap can follow a first */
 static void bots_bot_weapons(struct bots_bot *bot, struct bots_tick *tick)
 {
-	if (tick->weapon_index != NONE && bots_weapon_empty(tick->weapon_index))
+	if (tick->weapon_index != NONE && !weapon_is_flag(tick->weapon_index))
 	{
+		short current_slot = tick->unit->unit.current_weapon_index;
 		short slot;
 
-		for (slot = 0; slot < MAXIMUM_WEAPONS_PER_UNIT; slot++)
+		if (bots_weapon_empty(tick->weapon_index))
 		{
-			long other = tick->unit->unit.weapon_object_indices[slot];
-
-			if (slot != tick->unit->unit.current_weapon_index && other != NONE && !bots_weapon_empty(other))
+			for (slot = 0; slot < MAXIMUM_WEAPONS_PER_UNIT; slot++)
 			{
-				tick->action->desired_weapon_index = slot;
-				break;
+				long other = tick->unit->unit.weapon_object_indices[slot];
+
+				if (slot != current_slot && other != NONE && !bots_weapon_empty(other))
+				{
+					tick->action->desired_weapon_index = slot;
+					bot->weapon_switch_tick = tick->now + TICKS_PER_SECOND;
+					break;
+				}
+			}
+		}
+		else if (tick->object->object.parent_object_index == NONE && tick->now >= bot->weapon_switch_tick &&
+			bot->goal_kind != _bots_goal_item)
+		{
+			struct bots_weapon_kind const *current_kind =
+				bots_weapon_kind(weapon_get(tick->weapon_index)->definition_index);
+			real current_score = bots_combat_weapon_score(bots_globals.skill, current_kind->value, current_kind->range,
+				tick->target_distance, tick->fighting, current_kind->explosive, current_kind->sniper,
+				bots_weapon_loaded(tick->weapon_index));
+			real margin = tick->fighting ? 1.5f : 0.9f;
+			real best_score = current_score + margin;
+			short best_slot = current_slot;
+
+			for (slot = 0; slot < MAXIMUM_WEAPONS_PER_UNIT; slot++)
+			{
+				long other = tick->unit->unit.weapon_object_indices[slot];
+				struct bots_weapon_kind const *other_kind;
+				real score;
+
+				if (slot == current_slot || other == NONE || weapon_is_flag(other) || bots_weapon_empty(other))
+					continue;
+				other_kind = bots_weapon_kind(weapon_get(other)->definition_index);
+				score = bots_combat_weapon_score(bots_globals.skill, other_kind->value, other_kind->range,
+					tick->target_distance, tick->fighting, other_kind->explosive, other_kind->sniper,
+					bots_weapon_loaded(other));
+				if (score > best_score)
+				{
+					best_score = score;
+					best_slot = slot;
+				}
+			}
+			if (best_slot != current_slot)
+			{
+				tick->action->desired_weapon_index = best_slot;
+				bot->weapon_switch_tick = tick->now + TICKS_PER_SECOND * 5 / 2;
 			}
 		}
 	}
@@ -3236,6 +3308,7 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 		bot->climb_until_tick = 0;
 		bot->path_short = FALSE;
 		bot->escape_until_tick = 0;
+		bot->weapon_switch_tick = 0;
 		bot->last_position = tick.position;
 		bots_level_reset(&bot->combat);
 	}
