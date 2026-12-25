@@ -433,6 +433,15 @@ int main(int argc, char **argv)
 			bots_combat_retreat_hold(&state, _bots_skill_normal, 1.0f, 171) &&
 			!bots_combat_retreat_hold(&state, _bots_skill_normal, 1.0f, 172) && !state.active,
 			"retreat hold did not wait for 2 s and full shields");
+		/* (shields that never come back: 7 s, then none for 6 s) */
+		bots_combat_retreat_reset(&state);
+		for (now = 100; now <= 112; now++)
+			bots_combat_retreat_step(&state, _bots_skill_normal, 0.05f, 0.0f, now, 0.5f, &started, &ended);
+		now = state.started + 7 * 30;
+		CHECK(state.active && bots_combat_retreat_hold(&state, _bots_skill_normal, 0.0f, now - 1) &&
+			!bots_combat_retreat_hold(&state, _bots_skill_normal, 0.0f, now) && !state.active,
+			"retreat hold does not end after 7 s");
+		CHECK(state.next_allowed == now + 6 * 30, "a retreat held to its end may start again at once");
 		return 0;
 	}
 	/* moving: the charge, the step in, the strafes (jiggles at the top),

@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from harness import CHECK_FAILED, build, enum_with, function, mutated, read, run  # noqa: E402
 
-CASES = ["kept", "past-its-time", "moves", "floors"]
+CASES = ["kept", "past-its-time", "moves", "floors", "carrier"]
 
 FUNCTIONS = ("bots_distance2d", "bots_distance3d", "bots_set_goal", "bots_set_objective_point", "bots_choose_goal")
 
@@ -21,6 +21,8 @@ NEGATIVE_CONTROLS = {
                                          "past-its-time"),
     "never-looked-at-again": (("now - bot->objective_tick >= TICKS_PER_SECOND * 3 ||", "FALSE ||"), "moves"),
     "there-on-any-floor": (("fabs(bot->goal_point.z - position->z) < 1.0f", "TRUE"), "floors"),
+    "the-weapon-before-the-ball": (("if (carrying_flag && bot->goal_kind == _bots_goal_item)",
+                                    "if (FALSE && bot->goal_kind == _bots_goal_item)"), "carrier"),
 }
 
 

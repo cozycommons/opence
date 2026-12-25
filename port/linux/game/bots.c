@@ -2181,6 +2181,9 @@ static void bots_choose_goal(struct bots_bot *bot, long player_index, real_point
 		}
 		return;
 	}
+	/* (it took the ball on the way to a weapon: the weapon would cost it) */
+	if (carrying_flag && bot->goal_kind == _bots_goal_item)
+		bot->goal_kind = _bots_goal_none;
 	/* (retreating to cover: keep heading to cover and stay there until shields
 	recharge, rather than chasing enemies or picking a hunt goal) */
 	if (bot->combat.retreat.active)
@@ -2773,7 +2776,8 @@ static boolean bots_level_retreat_goal(struct bots_bot *bot, struct bots_tick *t
 		real_point3d eye = bots_globals.roam_points[top[k]];
 		real score = top_scores[k];
 
-		eye.z += 1.2f;
+		/* (the head of a player who crouches there) */
+		eye.z += 0.5f;
 		if (!bots_line_of_sight(tick->player->unit_index, &eye, target, target_unit_index))
 			score += 8.0f;
 		if (score > best_score)
@@ -2790,6 +2794,14 @@ static boolean bots_level_retreat_goal(struct bots_bot *bot, struct bots_tick *t
 	return TRUE;
 }
 
+/* the shield a retreat waits for: full for a unit that has none to recharge
+(no shields in the game, or an Infection zombie's) */
+static real bots_level_retreat_shield(struct bots_bot *bot, struct object_datum *object)
+{
+	return game_engine_has_shield(bot->player_index) && object->object.maximum_shield_vitality > 0.0f ?
+		object->object.shield_vitality : 1.0f;
+}
+
 /* the fight's moves by level, after the strafe: halts (it stands, keeping
 its weapon's distance, at a fight's start and now and then at a new strafe),
 a retreat along a path when losing (still shooting; not back to where the
@@ -2803,7 +2815,7 @@ static void bots_level_move(struct bots_bot *bot, struct bots_tick *tick, struct
 	real_point3d const *target_point = &target->object.bounding_sphere_center;
 	real to_target = (real)atan2(target_point->y - tick->position.y, target_point->x - tick->position.x);
 	real own_shield = tick->object->object.shield_vitality;
-	real retreat_shield = game_engine_has_shield(bot->player_index) ? own_shield : 1.0f;
+	real retreat_shield = bots_level_retreat_shield(bot, tick->object);
 	real target_shield = target->object.shield_vitality;
 	real confidence = bots_combat_confidence(own_shield, tick->object->object.body_vitality, target_shield,
 		target->object.body_vitality, tick->target_distance, bots_weapon_range(tick->weapon_index),
@@ -2849,7 +2861,9 @@ static void bots_level_move(struct bots_bot *bot, struct bots_tick *tick, struct
 		struct player_datum *target_player = player_try_and_get(bot->target_player_index);
 		long target_unit_index = target_player ? target_player->unit_index : NONE;
 
-		bots_level_retreat_goal(bot, tick, target_point, target_unit_index);
+		/* (nowhere to go: away from the enemy, not on to where it was going) */
+		if (!bots_level_retreat_goal(bot, tick, target_point, target_unit_index))
+			bot->goal_kind = _bots_goal_none;
 		bots_globals.combat_counts[_bots_combat_count_retreats]++;
 	}
 	if (ended)
@@ -3361,7 +3375,7 @@ static void bots_bot_weapons(struct bots_bot *bot, struct bots_tick *tick)
 			}
 		}
 	}
-	if (bot->goal_kind == _bots_goal_item)
+	if (bot->goal_kind == _bots_goal_item && (tick->weapon_index == NONE || !weapon_is_flag(tick->weapon_index)))
 	{
 		struct object_datum *item = object_try_and_get_and_verify_type(bot->item_index, _object_mask_weapon);
 
@@ -3544,7 +3558,7 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 	else if (bot->combat.retreat.active)
 	{
 		if (!bots_combat_retreat_hold(&bot->combat.retreat, bots_globals.skill,
-			game_engine_has_shield(bot->player_index) ? tick.object->object.shield_vitality : 1.0f, tick.now))
+			bots_level_retreat_shield(bot, tick.object), tick.now))
 		{
 			bot->goal_kind = _bots_goal_none;
 		}

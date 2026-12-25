@@ -172,6 +172,20 @@ int main(int argc, char **argv)
 		CHECK(picks == 2, "on the hill does not count as there");
 		return 0;
 	}
+	CASE("carrier")
+	{
+		/* (a ball taken on the way to a weapon) */
+		begin(game_engine_oddball);
+		bot.goal_kind = _bots_goal_item;
+		bot.item_index = 1;
+		bot.goal_tick = now_tick;
+		ticks(1);
+		CHECK(bot.goal_kind == _bots_goal_item, "it leaves a weapon it goes for");
+		carrying = TRUE;
+		ticks(1);
+		CHECK(bot.goal_kind != _bots_goal_item, "with the ball, it goes on to the weapon");
+		return 0;
+	}
 	fprintf(stderr, "no case %s\n", case_name);
 	return 2;
 }
