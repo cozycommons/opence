@@ -549,14 +549,26 @@ static long bots_current_weapon(struct unit_datum *unit)
 	return unit->unit.weapon_object_indices[unit->unit.current_weapon_index];
 }
 
-/* whether a weapon has no rounds left (magazines or depleted plasma battery) */
+/* the weapon's magazine, NULL for one that runs on a battery (the plasma
+rifle and pistol have a magazine that holds no rounds: weapon_can_be_fired) */
+static struct weapon_magazine_definition *bots_weapon_magazine(struct weapon_datum *weapon)
+{
+	struct weapon_definition *definition = weapon_definition_get(weapon->definition_index);
+	struct weapon_magazine_definition *magazine;
+
+	if (definition->weapon.magazines.count <= 0)
+		return NULL;
+	magazine = TAG_BLOCK_GET_ELEMENT(&definition->weapon.magazines, 0, struct weapon_magazine_definition);
+	return magazine->rounds_loaded_maximum > 0 ? magazine : NULL;
+}
+
+/* whether a weapon has no rounds, or no battery, left */
 static boolean bots_weapon_empty(long weapon_index)
 {
 	struct weapon_datum *weapon = weapon_get(weapon_index);
-	struct weapon_definition *definition = weapon_definition_get(weapon->definition_index);
 
-	if (definition->weapon.magazines.count <= 0)
-		return TEST_FLAG(definition->weapon.flags, _weapon_cannot_fire_at_maximum_age_bit) && weapon->weapon.age >= 1.0f;
+	if (!bots_weapon_magazine(weapon))
+		return weapon->weapon.age >= 1.0f;
 	return weapon->weapon.magazines[0].rounds_loaded + weapon->weapon.magazines[0].rounds_total <= 0;
 }
 
@@ -564,18 +576,10 @@ static boolean bots_weapon_empty(long weapon_index)
 static real bots_weapon_loaded(long weapon_index)
 {
 	struct weapon_datum *weapon = weapon_get(weapon_index);
-	struct weapon_definition *definition = weapon_definition_get(weapon->definition_index);
-	struct weapon_magazine_definition *magazine;
+	struct weapon_magazine_definition *magazine = bots_weapon_magazine(weapon);
 
-	if (definition->weapon.magazines.count <= 0)
-	{
-		if (TEST_FLAG(definition->weapon.flags, _weapon_cannot_fire_at_maximum_age_bit))
-			return PIN(1.0f - weapon->weapon.age, 0.0f, 1.0f);
-		return 1.0f;
-	}
-	magazine = TAG_BLOCK_GET_ELEMENT(&definition->weapon.magazines, 0, struct weapon_magazine_definition);
-	if (magazine->rounds_loaded_maximum <= 0)
-		return 1.0f;
+	if (!magazine)
+		return PIN(1.0f - weapon->weapon.age, 0.0f, 1.0f);
 	return (real)weapon->weapon.magazines[0].rounds_loaded / (real)magazine->rounds_loaded_maximum;
 }
 
@@ -583,18 +587,9 @@ static real bots_weapon_loaded(long weapon_index)
 static boolean bots_weapon_can_reload(long weapon_index, real threshold)
 {
 	struct weapon_datum *weapon = weapon_get(weapon_index);
-	struct weapon_definition *definition = weapon_definition_get(weapon->definition_index);
-	struct weapon_magazine_definition *magazine;
 
-	if (definition->weapon.magazines.count <= 0 || weapon->weapon.magazines[0].rounds_total <= 0)
-		return FALSE;
-	magazine = TAG_BLOCK_GET_ELEMENT(&definition->weapon.magazines, 0, struct weapon_magazine_definition);
-	if (magazine->rounds_loaded_maximum <= 0 ||
-		weapon->weapon.magazines[0].rounds_loaded >= magazine->rounds_loaded_maximum)
-	{
-		return FALSE;
-	}
-	return (real)weapon->weapon.magazines[0].rounds_loaded < (real)magazine->rounds_loaded_maximum * threshold;
+	return bots_weapon_magazine(weapon) && weapon->weapon.magazines[0].rounds_total > 0 &&
+		bots_weapon_loaded(weapon_index) < threshold;
 }
 
 /* the speed of the weapon's projectile (world units a tick; 0 for one
