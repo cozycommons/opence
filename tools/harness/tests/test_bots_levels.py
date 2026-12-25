@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from harness import CHECK_FAILED, build, function, mutated, read, run, structure  # noqa: E402
 
 CASES = ["levels-kept", "levels-ordered", "settings", "reaction", "aim", "firing", "melee", "grenades", "retreat",
-         "moves"]
+         "moves", "objectives"]
 
 # a fault in bots.c (the table, the settings) or bots_combat.c (the rules), and the case that must catch it
 NEGATIVE_CONTROLS = {
@@ -45,6 +45,9 @@ NEGATIVE_CONTROLS = {
     "crouches-without-a-wait": ("bots_combat.c", ("if (now < state->next || random >= chance / TICKS)",
                                                   "if (random >= chance / TICKS)"), "moves"),
     "low-ground-credited": ("bots_combat.c", ("\tif (height_above <= 0.0f)\n\t\treturn 0.0f;\n", ""), "moves"),
+    "recruit-objective-bonus": ("bots_combat.c", ("\tif (skill <= _bots_skill_recruit)\n\t\treturn 0.0f;\n", ""),
+                                "objectives"),
+    "king-seek-flat": ("bots_combat.c", ("\tif (skill <= _bots_skill_recruit)\n\t\treturn 0.6f;\n", ""), "objectives"),
 }
 
 SKILL_FUNCTIONS = ("bots_skill",)

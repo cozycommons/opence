@@ -462,6 +462,30 @@ int main(int argc, char **argv)
 			"legendary's credit is not 2 a unit up to 6");
 		return 0;
 	}
+	/* objectives: active hill seek chance and visible carrier / hill target
+	priority scale with skill, keeping recruit easy */
+	CASE("objectives")
+	{
+		CHECK(bots_combat_king_seek_chance(_bots_skill_recruit) == 0.6f &&
+			bots_combat_king_seek_chance(_bots_skill_easy) == 0.75f &&
+			bots_combat_king_seek_chance(_bots_skill_normal) == 0.9f &&
+			bots_combat_king_seek_chance(_bots_skill_legendary) == 0.9f,
+			"king seek chances do not scale from recruit to normal+");
+		CHECK(bots_combat_objective_target_bonus(_bots_skill_recruit, 1, 1) == 0.0f,
+			"recruit prioritizes objective targets");
+		CHECK(bots_combat_objective_target_bonus(_bots_skill_easy, 1, 0) == 6.0f &&
+			bots_combat_objective_target_bonus(_bots_skill_easy, 0, 1) == 3.0f &&
+			bots_combat_objective_target_bonus(_bots_skill_easy, 0, 0) == 0.0f,
+			"easy objective target bonuses are not 6/3/0");
+		for (skill = _bots_skill_normal; skill < NUMBER_OF_BOTS_SKILLS; skill++)
+		{
+			CHECK(bots_combat_objective_target_bonus(skill, 1, 0) == 12.0f &&
+				bots_combat_objective_target_bonus(skill, 0, 1) == 6.0f &&
+				bots_combat_objective_target_bonus(skill, 0, 0) == 0.0f,
+				"level %d objective target bonuses are not 12/6/0", skill);
+		}
+		return 0;
+	}
 	fprintf(stderr, "unknown case: %s\n", case_name);
 	return 2;
 }

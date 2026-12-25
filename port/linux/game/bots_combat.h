@@ -180,7 +180,7 @@ struct bots_combat_crouch
 float bots_combat_crouch_chance(short skill);
 int bots_combat_crouch_step(struct bots_combat_crouch *state, short skill, long now, float random);
 
-/* ---------- roaming */
+/* ---------- roaming and objectives */
 
 /* the chance a roam goes towards an enemy rather than anywhere: RECRUIT 0.2,
 the others 0.65 (bots.c's) */
@@ -189,5 +189,12 @@ float bots_combat_hunt_chance(short skill);
 distance) for its height above the enemy hunted (or the bot): VETERAN 1.5 a
 unit up to 4.5, LEGENDARY 2 a unit up to 6; none below */
 float bots_combat_high_ground(short skill, float height_above);
+/* the chance a bot in King of the Hill heads for an active hill rather than
+roaming elsewhere: RECRUIT 0.6, EASY 0.75, NORMAL and up 0.9 */
+float bots_combat_king_seek_chance(short skill);
+/* target score credit (units of distance) for a visible enemy carrying a
+flag/ball or standing on the active hill: none on RECRUIT, half on EASY,
+full (12 for carrier, 6 for hill) from NORMAL up */
+float bots_combat_objective_target_bonus(short skill, int has_flag, int on_hill);
 
 #endif

@@ -461,7 +461,7 @@ int bots_combat_crouch_step(struct bots_combat_crouch *state, short skill, long 
 	return 1;
 }
 
-/* ---------- roaming */
+/* ---------- roaming and objectives */
 
 float bots_combat_hunt_chance(short skill)
 {
@@ -485,4 +485,24 @@ float bots_combat_high_ground(short skill, float height_above)
 		return credit < 6.0f ? credit : 6.0f;
 	}
 	return 0.0f;
+}
+
+float bots_combat_king_seek_chance(short skill)
+{
+	if (skill <= _bots_skill_recruit)
+		return 0.6f;
+	if (skill == _bots_skill_easy)
+		return 0.75f;
+	return 0.9f;
+}
+
+float bots_combat_objective_target_bonus(short skill, int has_flag, int on_hill)
+{
+	float bonus = has_flag ? 12.0f : on_hill ? 6.0f : 0.0f;
+
+	if (skill <= _bots_skill_recruit)
+		return 0.0f;
+	if (skill == _bots_skill_easy)
+		return bonus * 0.5f;
+	return bonus;
 }
