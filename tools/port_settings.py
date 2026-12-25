@@ -576,13 +576,17 @@ SCREENS["network_setup/discord_account"] = {
 # Network Setup's multiplayer HUD: its rows, moved from Network Setup, and the
 # text chat's (port/linux/game/network_chat.c)
 SCREENS["network_setup/multiplayer_hud"] = {
-    # (27: ten rows, the last clear of the help at 350, as Network Setup's)
-    "screen": "multiplayer_hud_settings_screen", "header": _network["header"], "spacing": 27,
+    # (eleven rows: a 25px step puts the last at 323, clear of the help at 358,
+    # as Gamepad Setup's)
+    "screen": "multiplayer_hud_settings_screen", "header": _network["header"],
+    "spacing": 25, "help_top": 358, "help_height": 54,
     "rows": _hud_rows + [
         ("TEXT CHAT:", "display.text_chat", [("SHOW", "true"), ("HIDE", "false")],
          "SHOW the text chat, or HIDE it: no lines, and\nits keys and D-pad Up open nothing.", None),
         ("CHAT TEXT:", "display.chat_style", [("COLORS", "colors"), ("WHITE", "white")],
          "The text chat's colors: COLORS, names in their\nteam's color; WHITE, as Custom Edition.", None),
+        ("KILL FEED:", "display.kill_feed", ON_OFF,
+         "Show kills between other players in the HUD's\nmessages; off shows only your own, as stock.", None),
         ("MATCH TIMER:", "display.match_timer", ON_OFF,
          "Draw a clock at the bottom right in multiplayer,\ncounting up from the start of the game.", None),
         # (Halo PC's countdown: game_engine.c's
