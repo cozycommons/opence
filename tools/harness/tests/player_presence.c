@@ -44,6 +44,7 @@ struct message_server_remove_player_ingame { struct network_player player; long 
 static struct network_game_server host;
 static struct network_player late_joiner_players[4][8];
 static long network_game_server_frequent_updates_until[4], notices[4];
+static boolean network_game_server_silent_at_start[MAXIMUM_NETWORK_MACHINE_COUNT];
 static char last_notice[64];
 static boolean connected = TRUE;
 static struct network_game_server *global_network_game_server_get(void) { return &host; }

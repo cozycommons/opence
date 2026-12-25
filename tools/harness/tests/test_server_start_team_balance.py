@@ -1,16 +1,17 @@
 """The teams a team game starts with when players are held for a map download (network_server_manager.c): the players
 who start are evened as the lobby's are, by the gametype's auto team balance, before the settings go out; with nobody
-held, the balance off or no teams, nobody is moved. A machine with no player yet is not told to load."""
+held, the balance off or no teams, nobody is moved. A machine with no player yet, or gone silent, is not told to load."""
 import sys
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from harness import CHECK_FAILED, build, constant, function, mutated, read, run  # noqa: E402
+from harness import CHECK_FAILED, build, constant, enum_with, function, mutated, read, run  # noqa: E402
 
-CASES = ['held-team-evened', 'held-odd-within-one', 'held-balance-off', 'nobody-held', 'no-teams', 'no-player-not-told']
-FUNCTIONS = ('network_game_server_hold_map_fetcher_players', 'network_game_server_balance_teams_step',
+CASES = ['held-team-evened', 'held-odd-within-one', 'held-balance-off', 'nobody-held', 'no-teams', 'no-player-not-told',
+         'silent-left-out']
+FUNCTIONS = ('network_game_server_machine_is_silent', 'network_game_server_hold_map_fetcher_players', 'network_game_server_balance_teams_step',
              'network_game_server_restore_held_players', 'network_game_server_discard_held_players',
              'network_game_server_start_network_game')
 
@@ -27,6 +28,10 @@ NEGATIVE_CONTROLS = {
                               'network_game_server_balance_teams_step', 'no-teams'),
     'no-player-told': (('!network_game_server_machine_has_players(server, machine->machine_index)', '0'),
                        'network_game_server_start_network_game', 'no-player-not-told'),
+    'silent-told': (('network_game_server_machine_is_silent(server, silent_index)', 'FALSE'),
+                    'network_game_server_start_network_game', 'silent-left-out'),
+    'silent-player-starts': (('network_game_server_silent_at_start[player.machine_index]', 'FALSE'),
+                             'network_game_server_hold_map_fetcher_players', 'silent-left-out'),
     'server-left-out': (('!network_game_server_client_machine_is_local(server, machine) &&', ''),
                         'network_game_server_start_network_game', 'no-player-not-told'),
 }
@@ -40,6 +45,8 @@ def generated(fault=None, faulty_function=None):
         config += f'#define {name} {constant(limits, name)}\n'
     config += '#define MAXIMUM_NETWORK_MACHINE_COUNT HALO_PORT_MAXIMUM_NETWORK_MACHINES\n'
     config += '#define MAXIMUM_NETWORK_PLAYER_COUNT HALO_PORT_MAXIMUM_NETWORK_PLAYERS\n'
+    config += f'#define MILLISECONDS_PER_SECOND {constant(read("source/cseries/cseries.h"), "MILLISECONDS_PER_SECOND")}\n'
+    config += enum_with(server, 'NETWORK_GAME_SERVER_LOBBY_SILENCE') + '\n'
     code = ''
     for name in FUNCTIONS:
         text = function(server, name)

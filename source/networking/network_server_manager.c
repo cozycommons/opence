@@ -743,6 +743,9 @@ static boolean network_game_server_drop_client_machine(
 static void network_game_server_start_late_joiner(
 	struct network_game_server *server,
 	struct network_game_server_client_machine *machine);
+static boolean network_game_server_machine_is_silent(
+	struct network_game_server *server,
+	long machine_index);
 static void network_game_server_hold_map_fetcher_players(
 	struct network_game_server *server);
 /* port: the gametype's auto team balance, a player at a time */
@@ -893,9 +896,16 @@ static boolean network_game_server_map_pending[MAXIMUM_NETWORK_MACHINE_COUNT];
 put back when the download is done (they spawn then, not before) */
 static struct network_player network_game_server_held_players[MAXIMUM_NETWORK_PLAYER_COUNT];
 static long network_game_server_held_player_count;
+/* port: when the lobby began (system_milliseconds), and the machines left out
+of the start for their silence, which join in progress once they are heard */
+static unsigned long network_game_server_lobby_time;
+static boolean network_game_server_silent_at_start[MAXIMUM_NETWORK_MACHINE_COUNT];
 enum
 {
 	NETWORK_GAME_SERVER_PLAYERLESS_MACHINE_TIMEOUT = 15 * MILLISECONDS_PER_SECOND,
+	/* a machine in the lobby says it has the map every second: one silent for
+	this long has gone (a closed browser tab), or does not run */
+	NETWORK_GAME_SERVER_LOBBY_SILENCE = 4 * MILLISECONDS_PER_SECOND,
 	/* the connections of one address that have not joined yet a server
 	takes (network_game_server_add_new_client) */
 	MAXIMUM_WAITING_CONNECTIONS_PER_ADDRESS = 2,
@@ -2162,6 +2172,7 @@ boolean network_game_server_start_network_game(
 	{
 		struct message_server_begin_game begin_game = { 0 };
 		void *message;
+		long silent_index;
 
 		/* port: the riding decision for this game, made as it starts and sent with its settings (network_coop.c) */
 		network_game_port_vehicle_riding_start(&server->game);
@@ -2174,7 +2185,14 @@ boolean network_game_server_start_network_game(
 		sent again, the start reached those that loaded it already (which
 		refuse a second start) and the wait for the others never began.
 		A machine still downloading the map is left out of this start, and so
-		are its players: they spawn when it joins, not while it is downloading. */
+		are its players: they spawn when it joins, not while it is downloading.
+		So is one gone silent, which the others would wait for until its
+		connection times out. */
+		for (silent_index = 0; silent_index < MAXIMUM_NETWORK_MACHINE_COUNT; silent_index++)
+		{
+			network_game_server_silent_at_start[silent_index] =
+				network_game_server_machine_is_silent(server, silent_index);
+		}
 		network_game_server_hold_map_fetcher_players(server);
 		/* port: with players held, the players who start are evened as the
 		lobby's are: the held could be most of one team, leaving it almost
@@ -2214,6 +2232,12 @@ boolean network_game_server_start_network_game(
 					network_game_server_map_pending[machine_index] = TRUE;
 					network_event("machine #%d is still downloading the map; the others will not wait",
 						machine->machine_index);
+					continue;
+				}
+				if (network_game_server_silent_at_start[machine_index])
+				{
+					network_game_server_map_pending[machine_index] = TRUE;
+					network_event("machine #%d is silent; the others will not wait", machine->machine_index);
 					continue;
 				}
 				/* port: nor is one whose player is not in yet (it connected
@@ -2712,7 +2736,7 @@ void network_game_server_all_machines_have_loaded(
 	server->state = _network_game_server_state_ingame;
 	server->time_of_first_client_loading_completion = 0;
 	/* (the machines that loaded first waited in silence: their timeouts
-	start now) */
+	start now; not those left out of the start for their silence) */
 	for (client_machine_index = 0;
 		client_machine_index < MAXIMUM_NETWORK_MACHINE_COUNT;
 		client_machine_index++)
@@ -2720,8 +2744,11 @@ void network_game_server_all_machines_have_loaded(
 		struct network_game_server_client_machine *client_machine =
 			&server->client_machines[client_machine_index];
 
-		if (network_game_server_client_machine_is_joined_to_game(server, client_machine))
+		if (network_game_server_client_machine_is_joined_to_game(server, client_machine) &&
+			!network_game_server_silent_at_start[client_machine_index])
+		{
 			network_game_server_client_machine_heard(server, client_machine);
+		}
 		/* (the host's game update every tick for the game's first second) */
 		network_game_server_frequent_updates_until[client_machine_index] =
 			server->next_update_number + TICKS_PER_SECOND;
@@ -3298,8 +3325,33 @@ static void network_game_server_start_late_joiner(
 		begin_game.unused);
 }
 
-/* port: a machine still downloading the map is not in the game the others
-start, and neither are its players. They are put back when it joins. */
+/* port: a player's machine that has said nothing in the lobby for a while. The
+lobby's first seconds do not count against it: it may be on its way back from
+the last game. An MCC map's check and conversion may keep one silent. */
+static boolean network_game_server_machine_is_silent(
+	struct network_game_server *server,
+	long machine_index)
+{
+	struct network_game_server_client_machine *machine;
+	unsigned long since;
+
+	if (!VALID_INDEX(machine_index, MAXIMUM_NETWORK_MACHINE_COUNT))
+		return FALSE;
+	machine = &server->client_machines[machine_index];
+	if (!network_game_server_client_machine_is_joined_to_game(server, machine) ||
+		network_game_server_client_machine_is_local(server, machine) ||
+		mcc_level_name(server->game.map.name))
+	{
+		return FALSE;
+	}
+	since = machine->last_heard_time;
+	if ((long)(since - network_game_server_lobby_time) < 0)
+		since = network_game_server_lobby_time;
+	return system_milliseconds() - since > NETWORK_GAME_SERVER_LOBBY_SILENCE;
+}
+
+/* port: a machine still downloading the map, or silent, is not in the game the
+others start, and neither are its players. They are put back when it joins. */
 static void network_game_server_hold_map_fetcher_players(
 	struct network_game_server *server)
 {
@@ -3310,16 +3362,21 @@ static void network_game_server_hold_map_fetcher_players(
 	{
 		struct network_player player = server->game.players[index];
 
-		if (!network_player_is_valid(&player) || !map_share_machine_needs_map(player.machine_index))
+		if (!network_player_is_valid(&player) ||
+			(!map_share_machine_needs_map(player.machine_index) &&
+			!(player.machine_index >= 0 &&
+			network_game_server_silent_at_start[player.machine_index])))
+		{
 			continue;
+		}
 		if (network_game_server_held_player_count < MAXIMUM_NETWORK_PLAYER_COUNT)
 		{
 			network_game_server_held_players[network_game_server_held_player_count++] = player;
 		}
 		if (!network_game_remove_player(&server->game, &player))
-			network_event("failed to hold a player still downloading the map");
+			network_event("failed to hold a player out of the start");
 		else
-			network_event("holding a player on machine #%d until the map is downloaded",
+			network_event("holding a player on machine #%d until it can join",
 				player.machine_index);
 	}
 }
@@ -3483,7 +3540,14 @@ static void network_game_server_release_map_fetchers(
 			continue;
 		if (server->state != _network_game_server_state_ingame)
 			continue;
+		/* (left out for its silence: once it is heard) */
+		if (network_game_server_silent_at_start[machine_index] &&
+			network_game_server_machine_is_silent(server, machine_index))
+		{
+			continue;
+		}
 		network_game_server_map_pending[machine_index] = FALSE;
+		network_game_server_silent_at_start[machine_index] = FALSE;
 		if (TEST_FLAG(machine->flags, _network_client_machine_level_loaded_bit) ||
 			TEST_FLAG(machine->flags, _network_client_machine_started_late_bit))
 		{
@@ -4263,7 +4327,10 @@ boolean network_game_server_remove_client_machine_from_game(
 				/* port: sign out every operator on this connection. */
 				server_commands_clear_machine(client->machine_index);
 				if (VALID_INDEX(client->machine_index, MAXIMUM_NETWORK_MACHINE_COUNT))
+				{
 					network_game_server_map_pending[client->machine_index] = FALSE;
+					network_game_server_silent_at_start[client->machine_index] = FALSE;
+				}
 			}
 			server->client_machines[i].connection = NULL;
 			server->client_machines[i].last_received_update_sequence_number = 0;
@@ -4360,6 +4427,8 @@ static boolean network_game_server_client_machine_timed_out(
 	if (machine->machine_index >= 0 && machine->machine_index < MAXIMUM_NETWORK_MACHINE_COUNT &&
 		network_game_server_map_pending[machine->machine_index])
 	{
+		if (network_game_server_silent_at_start[machine->machine_index])
+			return silence > network_client_timeout_milliseconds();
 		return silence > NETWORK_GAME_SERVER_LATE_JOINER_TIMEOUT;
 	}
 	/* (joining the game in progress: waiting for its players to be added,
@@ -5554,6 +5623,8 @@ static boolean network_game_server_have_all_machines_have_precached(
 {
 	long i;
 	boolean all_machines_have_precached = TRUE;
+	boolean silent = FALSE;
+	boolean ready = FALSE;
 
 	for (i = 0; i < MAXIMUM_NETWORK_MACHINE_COUNT; i++)
 	{
@@ -5573,6 +5644,12 @@ static boolean network_game_server_have_all_machines_have_precached(
 				!(halo_server_mode() && network_game_server_client_machine_is_local(server, machine))) ||
 				map_share_machine_needs_map(machine->machine_index))
 				continue;
+			/* port: nor does one gone silent, if someone else plays */
+			if (network_game_server_machine_is_silent(server, i))
+			{
+				silent = TRUE;
+				continue;
+			}
 			client_has_precached = TEST_FLAG(
 				server->client_machines[i].flags,
 				_network_client_machine_precached_bit);
@@ -5582,8 +5659,12 @@ static boolean network_game_server_have_all_machines_have_precached(
 				all_machines_have_precached = FALSE;
 				break;
 			}
+			if (network_game_server_machine_has_players(server, machine->machine_index))
+				ready = TRUE;
 		}
 	}
+	if (silent && !ready)
+		all_machines_have_precached = FALSE;
 
 	match_assert(
 		NETWORK_SERVER_MANAGER_FILE,
@@ -5830,6 +5911,8 @@ boolean network_game_server_reset_to_pregame(
 
 	csmemset(&server->countdown_state, 0, sizeof(server->countdown_state));
 	csmemset(network_game_server_map_pending, 0, sizeof(network_game_server_map_pending));
+	csmemset(network_game_server_silent_at_start, 0, sizeof(network_game_server_silent_at_start));
+	network_game_server_lobby_time = system_milliseconds();
 	/* port: players held out of the game for a map download that did not
 	finish in it are the pregame's again, as the others are */
 	network_game_server_restore_held_players(server);

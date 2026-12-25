@@ -39,6 +39,7 @@ struct network_game
 {
 	struct { struct { boolean teams; } universal_variant; } variant;
 	struct { boolean auto_team_balance; } variant_options;
+	struct { char name[16]; } map;
 	short player_count;
 	struct network_player players[MAXIMUM_NETWORK_PLAYER_COUNT];
 };
@@ -51,6 +52,7 @@ struct network_game_server_client_machine
 	struct network_connection *connection;
 	short machine_index;
 	unsigned long flags;
+	unsigned long last_heard_time;
 };
 
 struct network_game_server
@@ -67,6 +69,8 @@ enum { _message_server_begin_game };
 static struct network_game_server server;
 static struct network_connection connection;
 static boolean network_game_server_map_pending[MAXIMUM_NETWORK_MACHINE_COUNT];
+static boolean network_game_server_silent_at_start[MAXIMUM_NETWORK_MACHINE_COUNT];
+static unsigned long network_game_server_lobby_time;
 static struct network_player network_game_server_held_players[MAXIMUM_NETWORK_PLAYER_COUNT];
 static long network_game_server_held_player_count;
 static struct network_player network_game_server_start_players[MAXIMUM_NETWORK_PLAYER_COUNT];
@@ -79,6 +83,10 @@ static boolean map_share_machine_needs_map(long machine_index)
 }
 
 static void network_event(char const *text, ...) { (void)text; }
+/* the clock, and no MCC map */
+static unsigned long now = 1000000;
+static unsigned long system_milliseconds(void) { return now; }
+static boolean mcc_level_name(char const *name) { (void)name; return FALSE; }
 /* (a player's game: a dedicated server's loading times are not logged) */
 static int halo_server_mode(void) { return 0; }
 static void server_director_loading_started(void) { }
@@ -200,6 +208,7 @@ static void lobby(char const *teams, boolean balance)
 	server.game.variant_options.auto_team_balance = balance;
 	server.client_machines[0].connection = &connection;
 	server.client_machines[0].machine_index = 0;
+	network_game_server_lobby_time = now - 60000;
 	for (index = 0; teams[index]; index++)
 	{
 		long machine_index = index + 1;
@@ -208,6 +217,7 @@ static void lobby(char const *teams, boolean balance)
 
 		server.client_machines[machine_index].connection = &connection;
 		server.client_machines[machine_index].machine_index = (short)machine_index;
+		server.client_machines[machine_index].last_heard_time = now;
 		server.game.players[index] = player;
 		server.game.player_count++;
 	}
@@ -286,6 +296,20 @@ int main(int argc, char **argv)
 		CHECK(!network_game_server_map_pending[0] && !network_game_server_map_pending[1],
 			"a machine in the game was left out of the start");
 		CHECK(told[3] == 0 && network_game_server_map_pending[3], "a machine with no player was told to load");
+	}
+	else if (!strcmp(name, "silent-left-out"))
+	{
+		/* a closed tab: its machine is not told to load, its player is held
+		and the others start, evened */
+		lobby("rrbb", TRUE);
+		server.client_machines[4].last_heard_time = now - 5000;
+		CHECK(network_game_server_start_network_game(&server), "the game did not start");
+		CHECK(told[4] == 0 && network_game_server_map_pending[4], "a silent machine was told to load");
+		CHECK(network_game_server_silent_at_start[4], "the silent machine was not marked as such");
+		CHECK(network_game_server_held_player_count == 1 && server.game.player_count == 3,
+			"its player started (%ld held)", network_game_server_held_player_count);
+		CHECK(told[1] == 1 && told[2] == 1 && told[3] == 1 && !network_game_server_silent_at_start[1],
+			"a machine that was heard was left out");
 	}
 	else if (!strcmp(name, "nobody-held"))
 	{
