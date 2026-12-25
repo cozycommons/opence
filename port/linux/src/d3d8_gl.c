@@ -10527,6 +10527,10 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 	}
 	platform_pump_events();
 
+	/* (a map copied as the game starts draws its loading screen before
+	anything else has started the vertical blanks this waits for) */
+	if (!halo_interpolation_enabled())
+		vertical_blank_start();
 	pthread_mutex_lock(&vertical_blank_lock);
 	/* the Xbox keeps at most two frames queued behind its 60 Hz display;
 	with interpolation, frames come at the real display's rate instead,
@@ -10537,7 +10541,7 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 	}
 	else
 	{
-		while (pending_flips >= 2)
+		while (pending_flips >= 2 && vertical_blank_thread_started)
 			pthread_cond_wait(&vertical_blank_condition, &vertical_blank_lock);
 		pending_flips++;
 	}

@@ -10,7 +10,9 @@ the others have loaded (an MCC package's need ends a few seconds after its
 check), and the machine was then counted as loading: the game waited out the
 wait for the others (a minute), and then dropped it for timing out a load it
 was never told to start. A map-pending machine is now neither loading nor
-timed out; the machines told to load still are.
+timed out; the machines told to load still are. A machine gone silent in the
+lobby (a closed browser tab) is left out in the same way: the start does not
+wait for it, and it joins in progress if it is heard again.
 test_server_held_machine_loading.py takes the constants (config.inc) and the
 code (under_test.inc).
 */
@@ -46,6 +48,7 @@ struct network_game
 {
 	struct { struct { boolean teams; } universal_variant; } variant;
 	struct { boolean auto_team_balance; } variant_options;
+	struct { char name[16]; } map;
 	struct network_machine machines[MAXIMUM_NETWORK_MACHINE_COUNT];
 	struct network_player players[MAXIMUM_NETWORK_PLAYER_COUNT];
 };
@@ -59,6 +62,7 @@ struct network_game_server_client_machine
 	struct network_connection *connection;
 	short machine_index;
 	unsigned long flags;
+	unsigned long last_heard_time;
 };
 
 struct network_game_server
@@ -88,12 +92,20 @@ static struct network_game_server server;
 static struct network_connection connection;
 static unsigned long network_game_server_client_machine_join_times[MAXIMUM_NETWORK_MACHINE_COUNT];
 static boolean network_game_server_map_pending[MAXIMUM_NETWORK_MACHINE_COUNT];
+static boolean network_game_server_silent_at_start[MAXIMUM_NETWORK_MACHINE_COUNT];
+static unsigned long network_game_server_lobby_time;
 static struct network_player network_game_server_held_players[MAXIMUM_NETWORK_PLAYER_COUNT];
 static long network_game_server_held_player_count;
 
 /* the clock (system_milliseconds) */
 static unsigned long now;
 static unsigned long system_milliseconds(void) { return now; }
+
+static boolean mcc_map;
+static boolean mcc_level_name(char const *name) { (void)name; return mcc_map; }
+static unsigned long network_client_timeout_milliseconds(void) { return 15000; }
+static char const *main_get_multiplayer_map_name(void) { return ""; }
+static boolean cache_files_precache_map_loaded(char const *name) { (void)name; return TRUE; }
 
 /* the machines that need the map (port/linux/game/map_share.c, mcc_share.c) */
 static boolean needs_map[MAXIMUM_NETWORK_MACHINE_COUNT];
@@ -175,8 +187,13 @@ static boolean network_game_server_client_machine_is_local(struct network_game_s
 }
 static boolean network_game_server_machine_has_players(struct network_game_server *s, long machine_index)
 {
+	(void)s;
+	return machine_index != 0;
+}
+static boolean network_game_server_machine_has_waiting_players(struct network_game_server *s, long machine_index)
+{
 	(void)s; (void)machine_index;
-	return TRUE;
+	return FALSE;
 }
 static boolean network_game_has_free_player_slot(struct network_game *game) { (void)game; return TRUE; }
 static void network_game_server_refuse_late_joiner(struct network_game_server *s,
@@ -186,7 +203,6 @@ static void network_game_server_refuse_late_joiner(struct network_game_server *s
 }
 static boolean server_ok_to_countdown(struct network_game_server *s) { (void)s; return FALSE; }
 static long countdown_timer_get_time_remaining(struct countdown_timer *timer) { return timer->remaining; }
-static boolean network_game_server_have_all_machines_have_precached(struct network_game_server *s) { (void)s; return FALSE; }
 static boolean network_game_server_start_network_game(struct network_game_server *s) { (void)s; return TRUE; }
 static void network_game_server_flush_game_data_pregame(struct network_game_server *s) { (void)s; }
 static boolean network_game_server_send_game_data_pregame(struct network_game_server *s) { (void)s; return TRUE; }
@@ -216,6 +232,7 @@ static void join(long index)
 
 	server.client_machines[index].connection = &connection;
 	server.client_machines[index].machine_index = (short)index;
+	server.client_machines[index].last_heard_time = now;
 	server.client_machines[index].flags = FLAG(_network_client_machine_connected_bit) |
 		FLAG(_network_client_machine_validated_bit);
 	server.game.machines[index].machine_index = (signed char)index;
@@ -259,6 +276,21 @@ static void started_without(long held)
 	server.state = _network_game_server_state_pregame;
 	server.sent_start_game_message = TRUE;
 	server.time_of_last_keep_alive = (long)now;
+}
+
+/* a lobby a minute old, whose players' machines 1 and 2 have the map; the
+silent one was last heard `silence` ago */
+static void lobby(long silent, unsigned long silence)
+{
+	started_without(NONE);
+	join(OTHER);
+	server.sent_start_game_message = FALSE;
+	network_game_server_lobby_time = now - 60000;
+	mcc_map = FALSE;
+	SET_FLAG(server.client_machines[HELD].flags, _network_client_machine_precached_bit, TRUE);
+	SET_FLAG(server.client_machines[OTHER].flags, _network_client_machine_precached_bit, TRUE);
+	SET_FLAG(server.client_machines[silent].flags, _network_client_machine_precached_bit, FALSE);
+	server.client_machines[silent].last_heard_time = now - silence;
 }
 
 /* the host's machine loads (network_game_server_client_machine_game_loading_complete) */
@@ -345,6 +377,73 @@ int main(int argc, char **argv)
 		CHECK(started_late[HELD] == 0 && queued[HELD] == 0, "it was started with nobody in it");
 		CHECK(!network_game_server_map_pending[HELD], "it is still left out");
 		CHECK(network_game_server_client_machine_join_times[HELD] == now, "it has no time left to ask for its player");
+	}
+	else if (!strcmp(name, "silent-not-waited-for"))
+	{
+		/* a closed tab never says it has the map: the start does not wait */
+		lobby(HELD, 5000);
+		CHECK(network_game_server_have_all_machines_have_precached(&server), "the start waits for a silent machine");
+	}
+	else if (!strcmp(name, "heard-waited-for"))
+	{
+		/* one that is still heard is waited for, and so is one on an MCC
+		map, whose check may keep it silent */
+		lobby(HELD, 1500);
+		CHECK(!network_game_server_have_all_machines_have_precached(&server), "a machine still heard was not waited for");
+		lobby(HELD, 5000);
+		mcc_map = TRUE;
+		CHECK(!network_game_server_have_all_machines_have_precached(&server), "a machine checking an MCC map was not waited for");
+	}
+	else if (!strcmp(name, "new-lobby-waited-for"))
+	{
+		/* a lobby's first seconds: it may be on its way back from the last
+		game, in which it was last heard */
+		lobby(HELD, 5000);
+		network_game_server_lobby_time = now - 2000;
+		CHECK(!network_game_server_have_all_machines_have_precached(&server), "a machine back from a game was not waited for");
+	}
+	else if (!strcmp(name, "silent-alone-waited-for"))
+	{
+		/* with nobody else to play, there is nobody to start for */
+		lobby(HELD, 5000);
+		server.client_machines[OTHER].last_heard_time = now - 5000;
+		CHECK(!network_game_server_have_all_machines_have_precached(&server), "a game would start with nobody in it");
+	}
+	else if (!strcmp(name, "silent-joins-once-heard"))
+	{
+		/* left out for its silence: not started until it is heard, then in
+		progress */
+		started_without(HELD);
+		needs_map[HELD] = FALSE;
+		network_game_server_silent_at_start[HELD] = TRUE;
+		network_game_server_lobby_time = now - 60000;
+		server.client_machines[HELD].last_heard_time = now - 5000;
+		host_loaded();
+		CHECK(started == 1, "the game waited for a silent machine");
+		network_game_server_release_map_fetchers(&server);
+		CHECK(queued[HELD] == 0 && network_game_server_map_pending[HELD], "a silent machine's player joined");
+		server.client_machines[HELD].last_heard_time = now;
+		network_game_server_release_map_fetchers(&server);
+		CHECK(queued[HELD] == 1 && !network_game_server_map_pending[HELD], "it did not join once it was heard");
+	}
+	else if (!strcmp(name, "silent-timed-out"))
+	{
+		/* it keeps its slot no longer than a player who left in the game;
+		one that was downloading has longer */
+		started_without(HELD);
+		needs_map[HELD] = FALSE;
+		server.state = _network_game_server_state_ingame;
+		server.client_machines[HELD].last_heard_time = now - 16000;
+		network_game_server_silent_at_start[HELD] = TRUE;
+		CHECK(network_game_server_client_machine_timed_out(&server, &server.client_machines[HELD]),
+			"a silent machine kept its slot");
+		server.client_machines[HELD].last_heard_time = now - 14000;
+		CHECK(!network_game_server_client_machine_timed_out(&server, &server.client_machines[HELD]),
+			"it was dropped early");
+		server.client_machines[HELD].last_heard_time = now - 16000;
+		network_game_server_silent_at_start[HELD] = FALSE;
+		CHECK(!network_game_server_client_machine_timed_out(&server, &server.client_machines[HELD]),
+			"a machine that was downloading was dropped early");
 	}
 	else if (!strcmp(name, "told-machine-waited-for"))
 	{
