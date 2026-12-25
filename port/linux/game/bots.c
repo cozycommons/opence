@@ -282,6 +282,8 @@ struct bots_bot
 	real_point3d goal_point;
 	long goal_surface_index;
 	long goal_tick;
+	/* when it last looked where its objective is (a flag or ball moves) */
+	long objective_tick;
 	short roam_index;
 	/* the roaming place is towards an enemy (looked at again sooner) */
 	boolean hunting;
@@ -1792,10 +1794,12 @@ static long bots_find_target(struct bots_bot *bot, struct player_datum *player, 
 
 static void bots_set_goal(struct bots_bot *bot, short kind, real_point3d const *point, long surface_index)
 {
-	/* (the same goal, near enough: the path stands) */
+	/* (the same goal, near enough: the path stands, and the goal is chosen
+	anew: one past its time would be chosen again every tick) */
 	if (bot->goal_kind == kind && bot->goal_surface_index == surface_index &&
 		bots_distance3d(&bot->goal_point, point) < 1.5f)
 	{
+		bot->goal_tick = game_time_get();
 		return;
 	}
 	bot->goal_kind = kind;
@@ -1971,6 +1975,68 @@ static boolean bots_king_active_hill(real_point3d const *position, real_point3d 
 	return found;
 }
 
+/* where a CTF player without a flag goes for the enemy's: the game's own nav
+point (its stand, where it was dropped, or the friend who carries it), or
+with Single Flag the stand to defend; FALSE if there is none */
+static boolean bots_ctf_flag_point(struct player_datum *player, real_point3d *point)
+{
+	struct scenario *scenario = global_scenario_get();
+	short enemy_team = (short)((player->team_index + 1) % 2);
+	short stand_team;
+	long fi;
+
+	if (game_engine_get_goal_in_use(enemy_team))
+	{
+		game_engine_get_goal_position(point, enemy_team);
+		point->z -= 0.63f;
+		return TRUE;
+	}
+	if (!scenario || !game_engine_get_goal_in_use((short)player->team_index))
+		return FALSE;
+	stand_team = game_engine_get_variant()->game_engine_variant.ctf.assault ? enemy_team : (short)player->team_index;
+	for (fi = 0; fi < scenario->netgame_flags.count; fi++)
+	{
+		struct scenario_netgame_flag *f =
+			TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, fi, struct scenario_netgame_flag);
+
+		if (f->type == _netgame_flag_ctf_flag && f->team_index == stand_team)
+		{
+			*point = f->position;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* where the oddball is, on the ground or carried; FALSE if there is none */
+static boolean bots_oddball_point(real_point3d *point)
+{
+	struct object_iterator iterator;
+
+	object_iterator_new(&iterator, _object_mask_weapon, 0);
+	while (object_iterator_next(&iterator))
+	{
+		if (weapon_is_flag(iterator.index))
+		{
+			item_get_position_even_if_in_inventory(iterator.index, point);
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* where the flag or ball the player goes for is now; FALSE if there is none
+to go for */
+static boolean bots_objective_point(struct player_datum *player, long mode, real_point3d *point)
+{
+	if (!player || bots_unit_carrying_flag(player))
+		return FALSE;
+	if (mode == game_engine_ctf)
+		return player->team_index >= 0 && player->team_index < 2 &&
+			(bots_ctf_visible_dropped_own_flag(player, point) || bots_ctf_flag_point(player, point));
+	return mode == game_engine_oddball && bots_oddball_point(point);
+}
+
 static boolean bots_set_objective_point(struct bots_bot *bot, real_point3d const *point)
 {
 	real_point3d ground;
@@ -1996,7 +2062,6 @@ static void bots_pick_roam_goal(struct bots_bot *bot, real_point3d const *positi
 	{
 		long mode = game_engine ? game_engine->type : game_engine_none;
 		struct player_datum *self_player = player_get(bot->player_index);
-		struct scenario *scenario = global_scenario_get();
 
 		if (mode == game_engine_ctf && self_player && self_player->team_index >= 0 && self_player->team_index < 2)
 		{
@@ -2013,59 +2078,17 @@ static void bots_pick_roam_goal(struct bots_bot *bot, real_point3d const *positi
 			}
 			else if (bots_random_real(bot) < 0.75f)
 			{
-				short enemy_team = (short)((self_player->team_index + 1) % 2);
-
-				/* (the game's own flag nav point: enemy stand, dropped flag or
-				friendly carrier, using world coordinates) */
-				if (game_engine_get_goal_in_use(enemy_team))
-				{
-					game_engine_get_goal_position(&obj_point, enemy_team);
-					obj_point.z -= 0.63f;
-					have_obj = TRUE;
-				}
-				else if (scenario && game_engine_get_goal_in_use((short)self_player->team_index))
-				{
-					/* (Single-Flag defense: defend our own flag stand) */
-					short stand_team = game_engine_get_variant()->game_engine_variant.ctf.assault ?
-						enemy_team : (short)self_player->team_index;
-					long fi;
-
-					for (fi = 0; fi < scenario->netgame_flags.count; fi++)
-					{
-						struct scenario_netgame_flag *f =
-							TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, fi, struct scenario_netgame_flag);
-
-						if (f->type == _netgame_flag_ctf_flag && f->team_index == stand_team)
-						{
-							obj_point = f->position;
-							have_obj = TRUE;
-							break;
-						}
-					}
-				}
+				have_obj = bots_ctf_flag_point(self_player, &obj_point);
 			}
 			if (have_obj && bots_set_objective_point(bot, &obj_point))
 				return;
 		}
 		else if (mode == game_engine_oddball && self_player && bots_random_real(bot) < 0.75f)
 		{
-			if (!bots_unit_carrying_flag(self_player))
-			{
-				struct object_iterator oit;
+			real_point3d obj_point;
 
-				object_iterator_new(&oit, _object_mask_weapon, 0);
-				while (object_iterator_next(&oit))
-				{
-					if (weapon_is_flag(oit.index))
-					{
-						real_point3d obj_point;
-
-						item_get_position_even_if_in_inventory(oit.index, &obj_point);
-						if (bots_set_objective_point(bot, &obj_point))
-							return;
-					}
-				}
-			}
+			if (bots_objective_point(self_player, mode, &obj_point) && bots_set_objective_point(bot, &obj_point))
+				return;
 		}
 		else if (mode == game_engine_king && bots_random_real(bot) < bots_combat_king_seek_chance(bots_globals.skill))
 		{
@@ -2229,12 +2252,27 @@ static void bots_choose_goal(struct bots_bot *bot, long player_index, real_point
 		}
 		return;
 	}
+	/* (on its way to a flag or ball: where that is now, every 3 s; the choice
+	to go for it stands) */
+	if (bot->goal_kind == _bots_goal_objective && (mode == game_engine_ctf || mode == game_engine_oddball) &&
+		(now - bot->objective_tick >= TICKS_PER_SECOND * 3 || now < bot->objective_tick))
+	{
+		real_point3d objective;
+
+		bot->objective_tick = now;
+		if (!bots_objective_point(self_player, mode, &objective))
+			bot->goal_kind = _bots_goal_none;
+		else if (bots_distance3d(&bot->goal_point, &objective) > 1.5f)
+			bots_set_objective_point(bot, &objective);
+	}
+	/* (an objective is kept until it is there, on its floor, or for a minute:
+	Blood Gulch from base to base) */
 	if ((bot->goal_kind != _bots_goal_roam && bot->goal_kind != _bots_goal_objective) ||
 		(bot->goal_kind == _bots_goal_roam && bots_distance2d(&bot->goal_point, position) < 1.5f) ||
-		(bot->goal_kind == _bots_goal_objective &&
-			(bots_distance2d(&bot->goal_point, position) < 0.6f ||
-				(mode == game_engine_ctf && now - bot->goal_tick >= TICKS_PER_SECOND * 3))) ||
-		now - bot->goal_tick > TICKS_PER_SECOND * (bot->hunting ? 12 : 40))
+		(bot->goal_kind == _bots_goal_objective && bots_distance2d(&bot->goal_point, position) < 0.6f &&
+			fabs(bot->goal_point.z - position->z) < 1.0f) ||
+		now - bot->goal_tick > TICKS_PER_SECOND *
+			(bot->goal_kind == _bots_goal_objective ? 60 : bot->hunting ? 12 : 40))
 	{
 		bots_pick_roam_goal(bot, position);
 	}
