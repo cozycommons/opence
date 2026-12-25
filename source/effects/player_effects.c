@@ -309,6 +309,29 @@ static struct
 	real_matrix4x3 matrix;
 } camera_effect_of_tick[MAXIMUM_LOCAL_PLAYERS];
 
+/* port: each local player's screen flash as the first frame of a tick made
+it (the tick plus one, 0 for none), which the frames after it until the next
+tick draw again unless the flash changes (player_effect_get_screen_flash) */
+static struct
+{
+	long tick;
+	boolean active;
+	short time_left_after;
+	struct screen_flash_definition source;
+	struct render_screen_flash flash;
+} screen_flash_of_tick[MAXIMUM_LOCAL_PLAYERS];
+
+/* port: each local player's damage indicators as the first frame of a tick
+made them (the tick plus one, 0 for none), which the frames after it until
+the next tick read again unless a direction changes
+(player_effect_get_damage_indicators) */
+static struct
+{
+	long tick;
+	byte shown[NUMBER_OF_DAMAGE_INDICATORS];
+	byte after[NUMBER_OF_DAMAGE_INDICATORS];
+} damage_indicators_of_tick[MAXIMUM_LOCAL_PLAYERS];
+
 static short render_screen_flash_type_map[NUMBER_OF_SCREEN_FLASH_TYPES] =
 {
 	_render_screen_flash_type_none,
@@ -349,14 +372,26 @@ void player_effect_dispose(
 	return;
 }
 
+/* port: (player_effect_get_camera_effect_matrix,
+player_effect_get_screen_flash, player_effect_get_damage_indicators): a
+network co-op host's checkpoint can come back in the same tick */
+void player_effect_port_forget_tick(
+	void)
+{
+	csmemset(camera_effect_of_tick, 0, sizeof(camera_effect_of_tick));
+	csmemset(screen_flash_of_tick, 0, sizeof(screen_flash_of_tick));
+	csmemset(damage_indicators_of_tick, 0, sizeof(damage_indicators_of_tick));
+
+	return;
+}
+
 void player_effect_initialize_for_new_map(
 	void)
 {
 	csmemset(player_effect_globals, 0, sizeof(struct player_effect_globals_definition));
 	player_effect_globals->screen_fade.ticks = NONE;
 	player_effect_globals->reference_time = game_time_get();
-	/* port: (player_effect_get_camera_effect_matrix) */
-	csmemset(camera_effect_of_tick, 0, sizeof(camera_effect_of_tick));
+	player_effect_port_forget_tick(); /* port */
 
 	return;
 }
@@ -521,7 +556,44 @@ void player_effect_get_damage_indicators(
 	byte *damage_indicators)
 {
 	struct player_effect_datum *effect = player_effect_get(local_player_index);
+	long now = game_time_get();
+	short elapsed = game_time_get_elapsed();
 	short index;
+
+	/* port: the Xbox drew a frame a tick, so each indicator held its tick's
+	count for the whole tick. With several frames a tick, advancing on the
+	first frame left later frames of the tick showing the next tick's count
+	(and dropping the final tick after one frame). Reuse the first frame's
+	counts until the next tick, while still taking any direction that
+	changed mid-tick (a new hit, clear, or loaded state). */
+	if (local_player_index >= 0 && local_player_index < MAXIMUM_LOCAL_PLAYERS &&
+		damage_indicators_of_tick[local_player_index].tick == now + 1)
+	{
+		for (index = 0; index < NUMBER_OF_DAMAGE_INDICATORS; index++)
+		{
+			if (effect->damage_indicator_ticks[index] ==
+				damage_indicators_of_tick[local_player_index].after[index])
+			{
+				damage_indicators[index] =
+					damage_indicators_of_tick[local_player_index].shown[index];
+			}
+			else
+			{
+				byte ticks = effect->damage_indicator_ticks[index];
+
+				damage_indicators[index] = ticks;
+				damage_indicators_of_tick[local_player_index].shown[index] = ticks;
+				if (ticks)
+				{
+					ticks = (byte)((elapsed + ticks < 255) ? elapsed + ticks : 255);
+					effect->damage_indicator_ticks[index] = ticks;
+				}
+				damage_indicators_of_tick[local_player_index].after[index] = ticks;
+			}
+		}
+
+		return;
+	}
 
 	csmemcpy(damage_indicators, effect->damage_indicator_ticks, sizeof(effect->damage_indicator_ticks));
 
@@ -529,10 +601,23 @@ void player_effect_get_damage_indicators(
 	{
 		if (effect->damage_indicator_ticks[index])
 		{
-			effect->damage_indicator_ticks[index] = (byte)((game_time_get_elapsed() + effect->damage_indicator_ticks[index] < 255)
-				? game_time_get_elapsed() + effect->damage_indicator_ticks[index]
+			effect->damage_indicator_ticks[index] = (byte)((elapsed + effect->damage_indicator_ticks[index] < 255)
+				? elapsed + effect->damage_indicator_ticks[index]
 				: 255);
 		}
+	}
+
+	if (local_player_index >= 0 && local_player_index < MAXIMUM_LOCAL_PLAYERS)
+	{
+		damage_indicators_of_tick[local_player_index].tick = now + 1;
+		csmemcpy(
+			damage_indicators_of_tick[local_player_index].shown,
+			damage_indicators,
+			sizeof(damage_indicators_of_tick[local_player_index].shown));
+		csmemcpy(
+			damage_indicators_of_tick[local_player_index].after,
+			effect->damage_indicator_ticks,
+			sizeof(damage_indicators_of_tick[local_player_index].after));
 	}
 
 	return;
@@ -547,6 +632,14 @@ void player_effect_clear_damage_indicators(
 		effect->damage_indicator_ticks,
 		0,
 		sizeof(effect->damage_indicator_ticks));
+	/* port: (player_effect_get_damage_indicators) */
+	if (local_player_index >= 0 && local_player_index < MAXIMUM_LOCAL_PLAYERS)
+	{
+		csmemset(
+			&damage_indicators_of_tick[local_player_index],
+			0,
+			sizeof(damage_indicators_of_tick[local_player_index]));
+	}
 	return;
 }
 
@@ -598,6 +691,9 @@ static void player_effect_update_screen_flash(
 			0.0f,
 			screen_flash->max_intensity);
 		SET_FLAG(effect->flags, _player_effect_screen_flash_just_started_bit, TRUE);
+		/* port: (player_effect_get_screen_flash) */
+		if (local_player_index >= 0 && local_player_index < MAXIMUM_LOCAL_PLAYERS)
+			screen_flash_of_tick[local_player_index].tick = 0;
 	}
 
 	return;
@@ -648,6 +744,14 @@ void player_effect_update(
 		{
 			player_effect_clear_damage_indicators(local_player_index);
 			csmemset(player_effect_get(local_player_index), 0, sizeof(struct player_effect_datum));
+			/* port: (player_effect_get_screen_flash) */
+			if (local_player_index >= 0 && local_player_index < MAXIMUM_LOCAL_PLAYERS)
+			{
+				csmemset(
+					&screen_flash_of_tick[local_player_index],
+					0,
+					sizeof(screen_flash_of_tick[local_player_index]));
+			}
 			rumble_player_clear(local_player_index);
 		}
 	}
@@ -784,31 +888,66 @@ void player_effect_get_screen_flash(
 		else if (local_player_index != NONE)
 		{
 			struct player_effect_datum *effect = player_effect_get(local_player_index);
+			long now = game_time_get();
 
 			player_effect_globals->screen_fade.ticks = NONE;
 
-			if (effect->screen_flash_time_left > 0 ||
-				TEST_FLAG(effect->flags, _player_effect_screen_flash_just_started_bit))
+			/* port: the Xbox drew a frame a tick, so each tick's flash held for
+			the whole tick and a one-tick flash lasted the tick. With several
+			frames a tick, subtracting elapsed on the first frame left later
+			frames of the tick drawing the next tick's level (or none, for a
+			one-tick flash). Reuse the first frame's flash until the next tick
+			unless the flash was replaced or restored. */
+			if (local_player_index >= 0 && local_player_index < MAXIMUM_LOCAL_PLAYERS &&
+				screen_flash_of_tick[local_player_index].tick == now + 1 &&
+				!TEST_FLAG(effect->flags, _player_effect_screen_flash_just_started_bit) &&
+				effect->screen_flash_time_left == screen_flash_of_tick[local_player_index].time_left_after &&
+				csmemcmp(
+					&effect->screen_flash,
+					&screen_flash_of_tick[local_player_index].source,
+					sizeof(effect->screen_flash)) == 0)
 			{
-				struct screen_flash_definition const *flash = &effect->screen_flash;
+				if (screen_flash_of_tick[local_player_index].active)
+					*screen_flash = screen_flash_of_tick[local_player_index].flash;
+			}
+			else
+			{
+				boolean active = FALSE;
 
-				SET_FLAG(
-					effect->flags,
-					_player_effect_screen_flash_just_started_bit,
-					FALSE);
+				if (effect->screen_flash_time_left > 0 ||
+					TEST_FLAG(effect->flags, _player_effect_screen_flash_just_started_bit))
+				{
+					struct screen_flash_definition const *flash = &effect->screen_flash;
 
-				screen_flash->type = render_screen_flash_type_map[flash->type];
-				screen_flash->color = flash->screen_flash_color;
-				if (flash->duration > 0.0f)
-					screen_flash->intensity = transition_function_evaluate(
-						flash->fade_function,
-						flash->zero_scale_factor * ((real)effect->screen_flash_time_left / flash->duration));
-				else
-					screen_flash->intensity = flash->zero_scale_factor;
+					SET_FLAG(
+						effect->flags,
+						_player_effect_screen_flash_just_started_bit,
+						FALSE);
 
-				effect->screen_flash_time_left -= game_time_get_elapsed();
+					screen_flash->type = render_screen_flash_type_map[flash->type];
+					screen_flash->color = flash->screen_flash_color;
+					if (flash->duration > 0.0f)
+						screen_flash->intensity = transition_function_evaluate(
+							flash->fade_function,
+							flash->zero_scale_factor * ((real)effect->screen_flash_time_left / flash->duration));
+					else
+						screen_flash->intensity = flash->zero_scale_factor;
 
-				match_assert("c:\\halo\\SOURCE\\effects\\player_effects.c", 530, screen_flash->intensity>=0.0f && screen_flash->intensity<=1.0f);
+					effect->screen_flash_time_left -= game_time_get_elapsed();
+					active = TRUE;
+
+					match_assert("c:\\halo\\SOURCE\\effects\\player_effects.c", 530, screen_flash->intensity>=0.0f && screen_flash->intensity<=1.0f);
+				}
+
+				if (local_player_index >= 0 && local_player_index < MAXIMUM_LOCAL_PLAYERS)
+				{
+					screen_flash_of_tick[local_player_index].tick = now + 1;
+					screen_flash_of_tick[local_player_index].active = active;
+					screen_flash_of_tick[local_player_index].time_left_after = effect->screen_flash_time_left;
+					screen_flash_of_tick[local_player_index].source = effect->screen_flash;
+					if (active)
+						screen_flash_of_tick[local_player_index].flash = *screen_flash;
+				}
 			}
 		}
 	}

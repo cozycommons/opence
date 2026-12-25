@@ -5231,6 +5231,51 @@ enum
 his next respawn: by the player's absolute index */
 static short game_engine_betrayal_penalty[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 
+/* port: when display.kill_feed is on, print kills between two other players
+in each uninvolved local player's HUD messages, using the map's 0x4E/0x4F
+format without displacing the player's own lines (hud_messaging.c) */
+static void game_engine_print_other_kill(
+	long dead_player_index,
+	long killing_player_index,
+	long message)
+{
+	wchar_t buffer[1024];
+	struct data_iterator iterator;
+	struct player_datum *player;
+
+	if ((message != _game_engine_message_killed_by_player &&
+		message != _game_engine_message_killed_by_friendly_fire) ||
+		!config_boolean("display.kill_feed"))
+	{
+		return;
+	}
+
+	if (!multiplayer_message_internal(
+		dead_player_index,
+		message,
+		killing_player_index,
+		buffer,
+		NUMBEROF(buffer)))
+	{
+		return;
+	}
+	buffer[NUMBEROF(buffer) - 1] = 0;
+	if (!buffer[0])
+		return;
+
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		if (player->local_player_index != NONE &&
+			!player->quit_out_of_game &&
+			iterator.datum_index != dead_player_index &&
+			iterator.datum_index != killing_player_index)
+		{
+			hud_messaging_port_print_kill(player->local_player_index, buffer);
+		}
+	}
+}
+
 void game_engine_player_killed(
 	long killing_player_index,
 	long killing_object_index,
@@ -5422,6 +5467,11 @@ void game_engine_player_killed(
 			dead_player_index,
 			message,
 			killing_player_index);
+		/* port: print other players' kills when display.kill_feed is on */
+		game_engine_print_other_kill(
+			dead_player_index,
+			killing_player_index,
+			message);
 	}
 	/* port: keep the HUD quit message when chat did not show the departure */
 	else if (!network_chat_shows_player_leave(dead_player))

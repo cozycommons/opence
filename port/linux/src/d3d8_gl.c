@@ -1612,6 +1612,9 @@ struct visibility_batch
 #endif
 #ifdef HALO_GLES
 #define VISIBILITY_QUERY GL_ANY_SAMPLES_PASSED
+/* frames to wait before abandoning an unread query whose result never came
+back (lost context, hidden tab), so the slot is not held forever */
+#define VISIBILITY_QUERY_TIMEOUT_FRAMES 60
 #else
 #define VISIBILITY_QUERY GL_SAMPLES_PASSED
 #endif
@@ -1697,14 +1700,19 @@ struct gl_device
 
 #ifdef HALO_GLES
 	/* (without atomic counters) a query for each slot, and the one a test
-	runs on until it ends, then swapped into its slot: a slot of its own, so
-	that every slot, 0 too, is a test's (the game's lens flares number
-	theirs from 0); and whether each slot's query has yet to be read */
+	runs on until it ends, then swapped into its slot when that slot has no
+	unread query: a slot of its own, so that every slot, 0 too, is a test's
+	(the game's lens flares number theirs from 0); and whether each slot's
+	query has yet to be read */
 	GLuint queries[VISIBILITY_TEST_SLOTS];
 	GLuint scratch_query;
 	BOOL visibility_unread[VISIBILITY_TEST_SLOTS];
 	/* the number of the test each slot's query is (visibility_ended) */
 	ULONGLONG query_tests[VISIBILITY_TEST_SLOTS];
+	/* the frame when each slot's unread query ended, and the frame (+ 1)
+	when it was last polled (to avoid polling twice in one frame) */
+	unsigned long query_frames[VISIBILITY_TEST_SLOTS];
+	unsigned long query_polled_frame[VISIBILITY_TEST_SLOTS];
 #endif
 	BOOL query_pending[VISIBILITY_TEST_SLOTS];
 	/* the pixels each of the game's pixels covered in the test's target
@@ -4221,6 +4229,35 @@ static BOOL visibility_readback_gl_ok(const char *phase)
 	}
 	return success;
 }
+#else
+static void visibility_poll_query(DWORD index)
+{
+	GLuint available = 0, samples = 0;
+
+	if (!device.visibility_unread[index])
+		return;
+	device.query_polled_frame[index] = device.frame + 1;
+	glGetQueryObjectuiv(device.queries[index], GL_QUERY_RESULT_AVAILABLE, &available);
+	if (available)
+	{
+		glGetQueryObjectuiv(device.queries[index], GL_QUERY_RESULT, &samples);
+		/* ES only says whether any sample passed. The game divides the
+		count by the test's area (lens flare brightness,
+		rasterizer_lights.c): report more than any test covers. */
+		if (samples)
+			samples = VISIBILITY_ALL_SAMPLES;
+		device.visibility_known[index] = samples;
+		device.visibility_counted[index] = device.query_tests[index];
+		device.visibility_unread[index] = FALSE;
+	}
+	else if (device.frame - device.query_frames[index] >= VISIBILITY_QUERY_TIMEOUT_FRAMES)
+	{
+		/* a query whose result never became available (lost context, hidden
+		tab): release the slot for new tests without advancing
+		visibility_counted or waiting for the GPU */
+		device.visibility_unread[index] = FALSE;
+	}
+}
 #endif
 
 void WINAPI D3DDevice_BeginVisibilityTest(void)
@@ -4330,23 +4367,32 @@ HRESULT WINAPI D3DDevice_EndVisibilityTest(DWORD index)
 		return S_OK;
 	}
 #else
-	/* swap the scratch query into the requested slot */
-	scratch = device.scratch_query;
-	device.scratch_query = device.queries[index];
-	device.queries[index] = scratch;
-	device.query_tests[index] = test;
-	device.query_pending[index] = TRUE;
-	device.visibility_unread[index] = TRUE;
+	/* Never overwrite an unread query: with more than one frame of GPU
+	delay, swapping it into scratch_query lets the next test reuse it before
+	its result arrives. Poll once if this frame has not checked it yet (a
+	slot left unread by an earlier flare), and drop this test if the slot's
+	query is still in flight. */
+	if (device.visibility_unread[index] &&
+		device.query_polled_frame[index] != device.frame + 1)
+		visibility_poll_query(index);
+	if (!device.visibility_unread[index])
+	{
+		/* swap the scratch query into the requested slot */
+		scratch = device.scratch_query;
+		device.scratch_query = device.queries[index];
+		device.queries[index] = scratch;
+		device.query_tests[index] = test;
+		device.query_frames[index] = device.frame;
+		device.query_polled_frame[index] = device.frame + 1;
+		device.query_pending[index] = TRUE;
+		device.visibility_unread[index] = TRUE;
+	}
 	return S_OK;
 #endif
 }
 
 HRESULT WINAPI D3DDevice_GetVisibilityTestResult(DWORD index, UINT *result, ULONGLONG *time_stamp)
 {
-#ifdef HALO_GLES
-	GLuint available = 0, samples = 0;
-#endif
-
 	if (time_stamp)
 		*time_stamp = 0;
 	index %= VISIBILITY_TEST_SLOTS;
@@ -4366,22 +4412,7 @@ HRESULT WINAPI D3DDevice_GetVisibilityTestResult(DWORD index, UINT *result, ULON
 	}
 	/* the latest count known: from this test, or while the GPU is still
 	behind, from the slot's earlier ones */
-	if (device.visibility_unread[index])
-	{
-		glGetQueryObjectuiv(device.queries[index], GL_QUERY_RESULT_AVAILABLE, &available);
-		if (available)
-		{
-			glGetQueryObjectuiv(device.queries[index], GL_QUERY_RESULT, &samples);
-			/* ES only says whether any sample passed. The game divides the
-			count by the test's area (lens flare brightness,
-			rasterizer_lights.c): report more than any test covers. */
-			if (samples)
-				samples = VISIBILITY_ALL_SAMPLES;
-			device.visibility_known[index] = samples;
-			device.visibility_counted[index] = device.query_tests[index];
-			device.visibility_unread[index] = FALSE;
-		}
-	}
+	visibility_poll_query(index);
 #endif
 	if (result)
 		*result = device.visibility_known[index];
