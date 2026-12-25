@@ -900,10 +900,13 @@ unsigned int hud_hires_override_texture(long asset, unsigned long *levels)
 			decoded = 1;
 #ifdef HALO_WEB
 			decode_waiting_bytes -= pixels ? width * height * 4 : 0;
-			pthread_cond_broadcast(&decode_finished);
 #endif
 		}
 		textures[asset].decode_state = _decode_none;
+#ifdef HALO_WEB
+		/* (the thread may wait for room for this very image) */
+		pthread_cond_broadcast(&decode_finished);
+#endif
 		pthread_mutex_unlock(&decode_lock);
 		frame_cost_scope_exit()
 #endif
