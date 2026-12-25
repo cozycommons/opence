@@ -21,6 +21,7 @@ CASES = [
     "cap-at-two",
     "own-messages-win-eviction",
     "own-messages-win-display",
+    "pickup-after-kill-counts-from-none",
 ]
 
 
@@ -72,6 +73,8 @@ def test_case(case):
     ("cap-at-two", ("HUD_MESSAGE_MAX_AMBIENT_KILLS = 2", "HUD_MESSAGE_MAX_AMBIENT_KILLS = 4")),
     # own message evicts own message instead of ambient kill
     ("own-messages-win-eviction", ("oldest_ambient_index != NONE ?", "0 ?")),
+    # a kill line keeps the count of the pickup whose slot it took
+    ("pickup-after-kill-counts-from-none", ("message->quantity = 0;\n\t\t\tmessage->time", "message->time")),
     # newer ambient kills sort ahead of older own messages
     ("own-messages-win-display", ("if (message_a->valid && message_a->pad8B != message_b->pad8B)", "if (0)")),
 ])

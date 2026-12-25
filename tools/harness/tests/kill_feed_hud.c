@@ -383,6 +383,36 @@ int main(int argc, char **argv)
 		CHECK(datum->messages[1].valid && wcscmp(datum->messages[1].text, L"OwnOld") == 0,
 			"older own message pushed past slot 1 by newer ambient kills");
 	}
+	CASE("pickup-after-kill-counts-from-none")
+	{
+		struct hud_messaging_datum_definition *datum = &hud_messaging_globals->message_data[0];
+		int slot, found = 0;
+
+		hud_add_item_message(0, 42, 32, 0);
+		for (slot = 0; slot < NUMBER_OF_HUD_MESSAGES_PER_DATUM; slot++)
+			datum->messages[slot].valid = FALSE;
+		for (slot = 0; slot < NUMBER_OF_HUD_MESSAGES_PER_DATUM / 2; slot++)
+		{
+			now_ticks++;
+			hud_messaging_port_print_kill(0, slot ? L"K2" : L"K1");
+		}
+		for (slot = 0; slot < NUMBER_OF_HUD_MESSAGES_PER_DATUM / 2; slot++)
+		{
+			now_ticks++;
+			hud_print_message(0, slot ? L"Own2" : L"Own1");
+		}
+		now_ticks++;
+		hud_add_item_message(0, 43, 1, 0);
+		for (slot = 0; slot < NUMBER_OF_HUD_MESSAGES_PER_DATUM; slot++)
+		{
+			if (datum->messages[slot].valid && datum->messages[slot].item_definition_index == 43)
+			{
+				found = 1;
+				CHECK(datum->messages[slot].quantity == 1, "one pickup shown as %d", (int)datum->messages[slot].quantity);
+			}
+		}
+		CHECK(found, "the pickup was not shown");
+	}
 
 	return 0;
 }
