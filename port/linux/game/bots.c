@@ -103,6 +103,7 @@ and each bot's kills and deaths; debug.bot_trace logs each bot's state.
 #include "bots.h"
 #include "bots_combat.h"
 #include "game_modes.h"
+#include "headhunter.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -134,6 +135,11 @@ int halo_server_mode(void);
 #define BOTS_UNREACHABLE_ITEMS 8
 /* the most active hills King of the Hill tracks as nav-point goals (0..4) */
 #define BOTS_MAX_KING_HILLS 5
+/* the ball's carrier strikes at an enemy nearer than this, and goes on its
+way with one further off */
+#define BOTS_BALL_FIGHT_DISTANCE 3.0f
+/* a bot stuck again this soon after it backed out is stuck in the same place */
+#define BOTS_STUCK_AGAIN_TICKS (3 * TICKS_PER_SECOND)
 
 /* where a bot is going */
 enum
@@ -774,6 +780,9 @@ static short bots_weapon_tap_ticks(long weapon_index)
 
 static real bots_weapon_range(long weapon_index)
 {
+	/* (a flag, a ball or a zombie's skull only strikes) */
+	if (weapon_index != NONE && weapon_is_flag(weapon_index))
+		return 0.9f;
 	return weapon_index != NONE ? bots_weapon_kind(weapon_get(weapon_index)->definition_index)->range : 6.0f;
 }
 
@@ -1851,6 +1860,19 @@ static boolean bots_unit_carrying_flag(struct player_datum *player)
 	return held != NONE && weapon_is_flag(held);
 }
 
+/* where the one who carries the team's flag takes it: the game's own capture
+nav point; FALSE while no one carries it */
+static boolean bots_ctf_taken_to(short flag_team, real_point3d *point)
+{
+	if (!game_engine_get_goal_in_use((short)(flag_team + 2)))
+		return FALSE;
+	game_engine_get_goal_position(point, (short)(flag_team + 2));
+	/* (ctf_engine_weapon_update adds +0.5 Y and set_goal adds +0.63 Z) */
+	point->y -= 0.5f;
+	point->z -= 0.63f;
+	return TRUE;
+}
+
 /* the point a CTF flag carrier must reach to score: the game's own capture
 nav-point goal first (covers standard, Assault and Single-Flag), falling back
 to the scenario flag stand on the pickup tick before the goal updates */
@@ -1863,14 +1885,8 @@ static boolean bots_ctf_capture_point(struct player_datum *player, real_point3d 
 	if (!player || player->team_index < 0 || player->team_index >= 2)
 		return FALSE;
 	enemy_team = (short)((player->team_index + 1) % 2);
-	if (game_engine_get_goal_in_use((short)(enemy_team + 2)))
-	{
-		game_engine_get_goal_position(point, (short)(enemy_team + 2));
-		/* (ctf_engine_weapon_update adds +0.5 Y and set_goal adds +0.63 Z) */
-		point->y -= 0.5f;
-		point->z -= 0.63f;
+	if (bots_ctf_taken_to(enemy_team, point))
 		return TRUE;
-	}
 	scenario = global_scenario_get();
 	if (!scenario)
 		return FALSE;
@@ -1977,14 +1993,25 @@ static boolean bots_king_active_hill(real_point3d const *position, real_point3d 
 
 /* where a CTF player without a flag goes for the enemy's: the game's own nav
 point (its stand, where it was dropped, or the friend who carries it), or
-with Single Flag the stand to defend; FALSE if there is none */
+with Single Flag the stand to defend; FALSE if there is none. While the
+enemy carries the team's own flag, where they take it: with Single Flag all
+of them, and half of them while a friend has the enemy's */
 static boolean bots_ctf_flag_point(struct player_datum *player, real_point3d *point)
 {
 	struct scenario *scenario = global_scenario_get();
 	short enemy_team = (short)((player->team_index + 1) % 2);
 	short stand_team;
 	long fi;
+	real_point3d taken_to;
+	boolean taken = bots_ctf_taken_to((short)player->team_index, &taken_to);
 
+	/* (machine indices alternate between the teams: a pair of them a half) */
+	if (taken && (!game_engine_get_goal_in_use(enemy_team) ||
+		(game_engine_get_goal_in_use((short)(enemy_team + 2)) && TEST_FLAG(player->network_player_data.machine_index, 1))))
+	{
+		*point = taken_to;
+		return TRUE;
+	}
 	if (game_engine_get_goal_in_use(enemy_team))
 	{
 		game_engine_get_goal_position(point, enemy_team);
@@ -2008,21 +2035,53 @@ static boolean bots_ctf_flag_point(struct player_datum *player, real_point3d *po
 	return FALSE;
 }
 
-/* where the oddball is, on the ground or carried; FALSE if there is none */
-static boolean bots_oddball_point(real_point3d *point)
+/* whether a friend holds the ball */
+static boolean bots_ball_with_friend(struct player_datum *player, long ball_index)
 {
-	struct object_iterator iterator;
+	struct data_iterator iterator;
+	struct player_datum *other;
 
-	object_iterator_new(&iterator, _object_mask_weapon, 0);
-	while (object_iterator_next(&iterator))
+	if (!game_engine_has_teams())
+		return FALSE;
+	data_iterator_new(&iterator, player_data);
+	while ((other = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
 	{
-		if (weapon_is_flag(iterator.index))
+		if (other != player && other->unit_index != NONE && other->team_index == player->team_index &&
+			bots_current_weapon(unit_get(other->unit_index)) == ball_index)
 		{
-			item_get_position_even_if_in_inventory(iterator.index, point);
 			return TRUE;
 		}
 	}
 	return FALSE;
+}
+
+/* the nearest ball (Headhunter: skull), on the ground or carried, one a
+friend holds only if there is no other; FALSE if there is none */
+static boolean bots_oddball_point(struct player_datum *player, real_point3d *point)
+{
+	struct object_iterator iterator;
+	real_point3d position = object_get(player->unit_index)->object.position;
+	real best_distance = REAL_MAX;
+
+	object_iterator_new(&iterator, _object_mask_weapon, 0);
+	while (object_iterator_next(&iterator))
+	{
+		real_point3d ball;
+		real distance;
+
+		if (!weapon_is_flag(iterator.index))
+			continue;
+		item_get_position_even_if_in_inventory(iterator.index, &ball);
+		distance = bots_distance3d(&ball, &position);
+		if (bots_ball_with_friend(player, iterator.index))
+			distance += 1000.0f;
+		if (distance < best_distance)
+		{
+			best_distance = distance;
+			*point = ball;
+		}
+	}
+	return best_distance < REAL_MAX;
 }
 
 /* where the flag or ball the player goes for is now; FALSE if there is none
@@ -2034,7 +2093,7 @@ static boolean bots_objective_point(struct player_datum *player, long mode, real
 	if (mode == game_engine_ctf)
 		return player->team_index >= 0 && player->team_index < 2 &&
 			(bots_ctf_visible_dropped_own_flag(player, point) || bots_ctf_flag_point(player, point));
-	return mode == game_engine_oddball && bots_oddball_point(point);
+	return mode == game_engine_oddball && bots_oddball_point(player, point);
 }
 
 static boolean bots_set_objective_point(struct bots_bot *bot, real_point3d const *point)
@@ -2047,6 +2106,39 @@ static boolean bots_set_objective_point(struct bots_bot *bot, real_point3d const
 	bot->hunting = TRUE;
 	bots_set_goal(bot, _bots_goal_objective, &ground, surf);
 	return TRUE;
+}
+
+/* with the ball, whose time held scores: the place furthest from the enemies
+of eight picked at random, one near the bot preferred; NONE for none */
+static short bots_roam_away(struct bots_bot *bot, struct player_datum *player, real_point3d const *position)
+{
+	short best = NONE, tries;
+	real best_score = -REAL_MAX;
+
+	for (tries = 0; tries < 8; tries++)
+	{
+		short index = (short)(bots_random(bot) % (unsigned long)bots_globals.roam_point_count);
+		real_point3d const *point = &bots_globals.roam_points[index];
+		real distance = bots_distance2d(point, position);
+		real nearest = 60.0f;
+		struct data_iterator iterator;
+		struct player_datum *other;
+
+		if (distance < 5.0f)
+			continue;
+		data_iterator_new(&iterator, player_data);
+		while ((other = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+		{
+			if (bots_is_enemy(player, other))
+				nearest = MIN(nearest, bots_distance2d(point, &object_get(other->unit_index)->object.position));
+		}
+		if (nearest - 0.3f * distance > best_score)
+		{
+			best_score = nearest - 0.3f * distance;
+			best = index;
+		}
+	}
+	return best;
 }
 
 /* the next place to roam to: gametype objective first, else most often
@@ -2082,6 +2174,29 @@ static void bots_pick_roam_goal(struct bots_bot *bot, real_point3d const *positi
 			}
 			if (have_obj && bots_set_objective_point(bot, &obj_point))
 				return;
+		}
+		else if (mode == game_engine_oddball && self_player && bots_unit_carrying_flag(self_player))
+		{
+			short away = bots_roam_away(bot, self_player, position);
+
+			if (away != NONE)
+			{
+				bot->roam_index = away;
+				bots_set_goal(bot, _bots_goal_roam, &bots_globals.roam_points[away], bots_globals.roam_surfaces[away]);
+				return;
+			}
+		}
+		else if (mode == game_engine_king && self_player && game_modes_mode() == _game_mode_headhunter &&
+			headhunter_player_skulls(bot->player_index) <= 0)
+		{
+			real_point3d skull;
+
+			/* (nothing to deliver: a skull lying near, else the enemies) */
+			if (bots_oddball_point(self_player, &skull) && bots_distance3d(&skull, position) < 20.0f &&
+				bots_set_objective_point(bot, &skull))
+			{
+				return;
+			}
 		}
 		else if (mode == game_engine_oddball && self_player && bots_random_real(bot) < 0.75f)
 		{
@@ -2167,6 +2282,7 @@ static void bots_choose_goal(struct bots_bot *bot, long player_index, real_point
 	boolean carrying_flag = bots_unit_carrying_flag(self_player);
 	boolean king_hold = mode == game_engine_king && game_modes_mode() != _game_mode_headhunter;
 	boolean on_hill = king_hold && game_engine_king_player_on_hill(player_index);
+	boolean holds_ball = mode == game_engine_oddball && carrying_flag;
 
 	/* (CTF flag carrier: run straight to the capture stand; never detour for
 	ground weapons or a fleeing enemy) */
@@ -2199,7 +2315,8 @@ static void bots_choose_goal(struct bots_bot *bot, long player_index, real_point
 			return;
 		}
 	}
-	if (!fighting && !on_hill && bot->target_player_index != NONE && bot->target_last_surface_index != NONE &&
+	/* (with the ball, no enemy is followed) */
+	if (!fighting && !on_hill && !holds_ball && bot->target_player_index != NONE && bot->target_last_surface_index != NONE &&
 		now - bot->target_seen_tick < TICKS_PER_SECOND * (king_hold ? 3 : 8) &&
 		(!king_hold || bots_distance2d(&bot->target_last_position, position) < 10.0f))
 	{
@@ -2821,6 +2938,9 @@ static void bots_level_move(struct bots_bot *bot, struct bots_tick *tick, struct
 		target->object.body_vitality, tick->target_distance, bots_weapon_range(tick->weapon_index),
 		tick->weapon_index != NONE ? bots_weapon_loaded(tick->weapon_index) : 1.0f,
 		tick->object->object.bounding_sphere_center.z - target_point->z);
+	/* (a flag's carrier runs home whatever the fight) */
+	boolean carrying_home = game_engine && game_engine->type == game_engine_ctf && tick->weapon_index != NONE &&
+		weapon_is_flag(tick->weapon_index);
 	boolean new_fight = now - combat->last_fight_tick > TICKS_PER_SECOND * 2 || now < combat->last_fight_tick;
 	int started, ended;
 	boolean retreating = bots_combat_retreat_step(&combat->retreat, skill, confidence, retreat_shield, now,
@@ -2856,17 +2976,22 @@ static void bots_level_move(struct bots_bot *bot, struct bots_tick *tick, struct
 		else
 			tick->moving = FALSE;
 	}
-	if (started)
+	if (started && !carrying_home)
 	{
 		struct player_datum *target_player = player_try_and_get(bot->target_player_index);
 		long target_unit_index = target_player ? target_player->unit_index : NONE;
 
-		/* (nowhere to go: away from the enemy, not on to where it was going) */
-		if (!bots_level_retreat_goal(bot, tick, target_point, target_unit_index))
-			bot->goal_kind = _bots_goal_none;
-		bots_globals.combat_counts[_bots_combat_count_retreats]++;
+		if (bots_level_retreat_goal(bot, tick, target_point, target_unit_index))
+			bots_globals.combat_counts[_bots_combat_count_retreats]++;
+		else
+		{
+			/* (nowhere to go: it fights on, not crouched in the open) */
+			bots_combat_retreat_reset(&combat->retreat);
+			combat->retreat.next_allowed = now + TICKS_PER_SECOND * 3;
+			retreating = FALSE;
+		}
 	}
-	if (ended)
+	if (ended && !carrying_home)
 		bot->goal_kind = _bots_goal_none;
 	if (retreating)
 	{
@@ -3435,7 +3560,7 @@ static void bots_bot_unstick(struct bots_bot *bot, struct bots_tick *tick)
 				bots_pick_roam_goal(bot, &tick->position);
 			}
 		}
-		else
+		else if (now - bot->unstick_until_tick >= BOTS_STUCK_AGAIN_TICKS)
 			bot->stuck_count = 0;
 		bot->stuck_position = tick->position;
 		bot->stuck_tick = now;
@@ -3484,7 +3609,7 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 {
 	struct bots_tick tick;
 	real vitality;
-	boolean carrying_flag;
+	boolean carrying_flag, holds_ball;
 
 	csmemset(&tick, 0, sizeof(tick));
 	tick.skill = &bots_skills[bots_globals.skill];
@@ -3553,6 +3678,7 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 	bots_bot_look(bot, &tick);
 	tick.weapon_index = bots_current_weapon(tick.unit);
 	carrying_flag = tick.weapon_index != NONE && weapon_is_flag(tick.weapon_index);
+	holds_ball = carrying_flag && game_engine && game_engine->type == game_engine_oddball;
 	if (bot->target_player_index != NONE && tick.now - bot->target_seen_tick <= TICKS_PER_SECOND / 2)
 		bots_bot_fight(bot, &tick);
 	else if (bot->combat.retreat.active)
@@ -3564,8 +3690,9 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 		}
 	}
 	/* the goal, and the path to it (while fighting, keep a CTF carrier
-	running home, or a nearby item fetch on track) */
-	if (!tick.fighting || bot->goal_kind == _bots_goal_item ||
+	running home, a ball's carrier away from the enemies, or a nearby item
+	fetch on track) */
+	if (!tick.fighting || bot->goal_kind == _bots_goal_item || holds_ball ||
 		(carrying_flag && game_engine && game_engine->type == game_engine_ctf))
 	{
 		bots_choose_goal(bot, bot->player_index, &tick.position, tick.fighting);
@@ -3595,7 +3722,8 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 			tick.throttle_scale = 1.0f;
 		}
 	}
-	else if (bot->goal_kind == _bots_goal_item && !bot->combat.retreat.active)
+	else if ((bot->goal_kind == _bots_goal_item && !bot->combat.retreat.active) ||
+		(holds_ball && tick.target_distance > BOTS_BALL_FIGHT_DISTANCE))
 	{
 		real direction;
 

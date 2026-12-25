@@ -60,8 +60,8 @@ NEGATIVE_CONTROLS = {
                               "weapons"),
     "grenade-ignores-allies": ("bots_combat.c", ("return nearest_ally_distance >= 3.5f;", "return 1;"), "grenades"),
     "retreat-hold-drops-early": ("bots_combat.c", ("(length >= shortest && own_shield >= 0.95f)", "1"), "retreat"),
-    "retreat-hold-without-an-end": ("bots_combat.c", ("length < 0 || length >= 7 * TICKS ||", "length < 0 ||"),
-                                    "retreat"),
+    "retreat-hold-without-an-end": ("bots_combat.c", ("length >= 7 * TICKS || (length >= shortest && own_shield",
+                                                      "(length >= shortest && own_shield"), "retreat"),
     "unstick-never-backs-out": ("bots_combat.c", ("stuck_count >= 2 ? 2.3561945f : 1.5707963f", "1.5707963f"),
                                 "moves"),
 }

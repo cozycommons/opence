@@ -381,7 +381,7 @@ int bots_combat_retreat_step(struct bots_combat_retreat *state, short skill, flo
 	{
 		long length = now - state->started;
 
-		if (length >= 7 * TICKS || (length >= shortest && (own_shield >= 0.95f || confidence >= 0.6f)) ||
+		if (length < 0 || length >= 7 * TICKS || (length >= shortest && (own_shield >= 0.95f || confidence >= 0.6f)) ||
 			threshold <= 0.0f)
 		{
 			state->active = 0;
