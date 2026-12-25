@@ -15,6 +15,7 @@ CASES = ['need-ended-not-loading', 'need-ended-check-complete', 'need-ended-not-
          'silent-joins-once-heard', 'silent-timed-out']
 FUNCTIONS = ('network_game_server_client_machine_is_joined_to_game', 'network_game_server_machine_is_silent',
              'network_game_server_have_all_machines_have_precached', 'network_game_server_client_machine_timed_out',
+             'network_game_server_client_machine_heard', 'network_game_server_all_machines_have_loaded',
              'network_game_server_discard_held_players',
              'network_game_server_queue_held_players', 'network_game_server_release_map_fetchers',
              'network_game_server_client_machine_game_loading_complete',
@@ -47,6 +48,8 @@ NEGATIVE_CONTROLS = {
     'started-for-nobody': (('silent && !ready', 'silent && !ready && 0'), 'network_game_server_have_all_machines_have_precached', 'silent-alone-waited-for'),
     'silent-joins': (('network_game_server_silent_at_start[machine_index] &&', '0 &&'),
                      'network_game_server_release_map_fetchers', 'silent-joins-once-heard'),
+    'start-hears-silent': ((' &&\n\t\t\t!network_game_server_silent_at_start[client_machine_index])', ')'),
+                           'network_game_server_all_machines_have_loaded', 'silent-joins-once-heard'),
     'silent-keeps-slot': (('network_game_server_silent_at_start[machine->machine_index]', '0'),
                           'network_game_server_client_machine_timed_out', 'silent-timed-out'),
     'started-with-nobody': (('network_game_server_client_machine_join_times[machine_index] = system_milliseconds();',
@@ -72,6 +75,7 @@ def generated(fault=None, faulty_function=None):
         text = function(server, name)
         if fault and name == faulty_function:
             text = mutated(text, *fault)
+        text = text.replace('network_game_server_all_machines_have_loaded(\n', 'real_all_machines_have_loaded(\n')
         if not text.startswith('static '):
             text = 'static ' + text
         code += text + '\n'

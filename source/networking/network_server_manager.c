@@ -2736,7 +2736,7 @@ void network_game_server_all_machines_have_loaded(
 	server->state = _network_game_server_state_ingame;
 	server->time_of_first_client_loading_completion = 0;
 	/* (the machines that loaded first waited in silence: their timeouts
-	start now) */
+	start now; not those left out of the start for their silence) */
 	for (client_machine_index = 0;
 		client_machine_index < MAXIMUM_NETWORK_MACHINE_COUNT;
 		client_machine_index++)
@@ -2744,8 +2744,11 @@ void network_game_server_all_machines_have_loaded(
 		struct network_game_server_client_machine *client_machine =
 			&server->client_machines[client_machine_index];
 
-		if (network_game_server_client_machine_is_joined_to_game(server, client_machine))
+		if (network_game_server_client_machine_is_joined_to_game(server, client_machine) &&
+			!network_game_server_silent_at_start[client_machine_index])
+		{
 			network_game_server_client_machine_heard(server, client_machine);
+		}
 		/* (the host's game update every tick for the game's first second) */
 		network_game_server_frequent_updates_until[client_machine_index] =
 			server->next_update_number + TICKS_PER_SECOND;
@@ -3544,6 +3547,7 @@ static void network_game_server_release_map_fetchers(
 			continue;
 		}
 		network_game_server_map_pending[machine_index] = FALSE;
+		network_game_server_silent_at_start[machine_index] = FALSE;
 		if (TEST_FLAG(machine->flags, _network_client_machine_level_loaded_bit) ||
 			TEST_FLAG(machine->flags, _network_client_machine_started_late_bit))
 		{
@@ -4323,7 +4327,10 @@ boolean network_game_server_remove_client_machine_from_game(
 				/* port: sign out every operator on this connection. */
 				server_commands_clear_machine(client->machine_index);
 				if (VALID_INDEX(client->machine_index, MAXIMUM_NETWORK_MACHINE_COUNT))
+				{
 					network_game_server_map_pending[client->machine_index] = FALSE;
+					network_game_server_silent_at_start[client->machine_index] = FALSE;
+				}
 			}
 			server->client_machines[i].connection = NULL;
 			server->client_machines[i].last_received_update_sequence_number = 0;

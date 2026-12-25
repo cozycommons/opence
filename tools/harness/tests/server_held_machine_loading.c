@@ -27,6 +27,11 @@ code (under_test.inc).
 #define NETWORK_SERVER_MANAGER_FILE "server"
 #undef match_assert
 #define match_assert(file, line, condition) ((void)(condition))
+#undef match_vassert
+#define match_vassert(file, line, condition, text) ((void)(condition))
+#ifndef TICKS_PER_SECOND
+#define TICKS_PER_SECOND 30
+#endif
 
 #include "config.inc"
 
@@ -50,6 +55,7 @@ struct network_game
 	struct { boolean auto_team_balance; } variant_options;
 	struct { char name[16]; } map;
 	struct network_machine machines[MAXIMUM_NETWORK_MACHINE_COUNT];
+	struct { boolean game_objects_loaded; } local_data;
 	struct network_player players[MAXIMUM_NETWORK_PLAYER_COUNT];
 };
 
@@ -69,6 +75,7 @@ struct network_game_server
 {
 	short state;
 	boolean sent_start_game_message;
+	long next_update_number;
 	long time_of_first_client_loading_completion;
 	long time_of_last_keep_alive;
 	struct
@@ -136,11 +143,17 @@ static boolean wide_to_ascii(unsigned short const *wide, char *ascii, long size)
 
 /* the game starts (network_game_server_all_machines_have_loaded) */
 static int started;
+static long network_game_server_frequent_updates_until[MAXIMUM_NETWORK_MACHINE_COUNT];
+static struct network_game *global_network_game_client_get(void) { return NULL; }
+static struct network_game *network_game_client_get_game(struct network_game *game) { return game; }
+static void server_director_machines_loaded(void) { }
+static void mcc_load_network_disconnect(void) { }
+static void network_game_server_remove_players_gone_while_loading(struct network_game_server *s) { (void)s; }
+static void real_all_machines_have_loaded(struct network_game_server *s);
 static void network_game_server_all_machines_have_loaded(struct network_game_server *s)
 {
 	started++;
-	s->state = _network_game_server_state_ingame;
-	s->time_of_first_client_loading_completion = 0;
+	real_all_machines_have_loaded(s);
 }
 
 /* a machine dropped (network_game_server_remove_client_machine_from_game) */
@@ -253,6 +266,7 @@ static void started_without(long held)
 	memset(dropped, 0, sizeof(dropped));
 	memset(started_late, 0, sizeof(started_late));
 	memset(queued, 0, sizeof(queued));
+	memset(network_game_server_silent_at_start, 0, sizeof(network_game_server_silent_at_start));
 	started = 0;
 	now = 1000000;
 	for (index = 0; index < MAXIMUM_NETWORK_MACHINE_COUNT; index++)
