@@ -17,7 +17,7 @@
 #ifdef HALO_WEB
 #include <emscripten/html5.h>
 #endif
-#define PREPARE_MAGIC 0x31525053u
+#define PREPARE_MAGIC 0x32525053u
 #define PREPARE_COUNT 512
 #define PREPARE_SOURCE 65536u
 #define PREPARE_BYTES (16u * 1024u * 1024u)
