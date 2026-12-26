@@ -148,6 +148,8 @@ off than this; where there is one it goes to a weapon this near only */
 #define BOTS_OBJECTIVE_FIGHT_DISTANCE 4.0f
 #define BOTS_OBJECTIVE_ITEM_DISTANCE 4.0f
 #define BOTS_OBJECTIVE_ITEM_SECONDS 5
+/* on the hill, only what lies at its feet: a step off, and it holds nothing */
+#define BOTS_HILL_ITEM_DISTANCE 1.0f
 /* the longest a bot is at a link: a jump's run and flight, a teleporter */
 #define BOTS_LINK_TICKS (3 * TICKS_PER_SECOND)
 #define BOTS_LADDER_TURN 1.0f
@@ -2512,6 +2514,7 @@ static void bots_choose_goal(struct bots_bot *bot, long player_index, real_point
 			_object_mask_weapon | FLAG(_object_type_equipment));
 
 		if (item && item->object.parent_object_index == NONE &&
+			!(on_hill && bots_distance2d(&bot->goal_point, position) > BOTS_HILL_ITEM_DISTANCE) &&
 			now - bot->goal_tick < TICKS_PER_SECOND * (has_objective ? BOTS_OBJECTIVE_ITEM_SECONDS : 15) &&
 			(bot->item_first_press_tick < bot->goal_tick || now - bot->item_first_press_tick < TICKS_PER_SECOND * 3))
 		{
@@ -2526,7 +2529,7 @@ static void bots_choose_goal(struct bots_bot *bot, long player_index, real_point
 	if (now >= bot->item_check_tick && !(has_objective && fighting))
 	{
 		long item_index = bots_find_item(bot, unit_get(self_player->unit_index), position,
-			on_hill || has_objective ? BOTS_OBJECTIVE_ITEM_DISTANCE : fighting ? 8.0f : 20.0f);
+			on_hill ? BOTS_HILL_ITEM_DISTANCE : has_objective ? BOTS_OBJECTIVE_ITEM_DISTANCE : fighting ? 8.0f : 20.0f);
 
 		bot->item_check_tick = now + TICKS_PER_SECOND;
 		if (item_index != NONE)

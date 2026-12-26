@@ -51,7 +51,8 @@ static boolean objective_exists, objective_chosen, carrying;
 
 #define game_time_get() now_tick
 #define game_modes_mode() _game_mode_none
-#define game_engine_king_player_on_hill(player_index) FALSE
+static boolean on_the_hill;
+#define game_engine_king_player_on_hill(player_index) on_the_hill
 #define player_get(player_index) (&the_player)
 #define unit_get(unit_index) (&the_unit)
 #define object_get(object_index) (&the_item)
@@ -99,7 +100,7 @@ static void begin(long mode)
 	the_objective.x = 100.0f;
 	the_objective.y = the_objective.z = 0.0f;
 	objective_exists = objective_chosen = TRUE;
-	carrying = FALSE;
+	carrying = on_the_hill = FALSE;
 	now_tick = 1000;
 	picks = 0;
 }
@@ -235,6 +236,22 @@ int main(int argc, char **argv)
 		CHECK(bot.goal_kind == _bots_goal_item, "a weapon near is left at once");
 		ticks(2 * TICKS_PER_SECOND);
 		CHECK(bot.goal_kind != _bots_goal_item, "a weapon it does not get is gone for a long while");
+		return 0;
+	}
+	/* on the hill it stays there: no weapon is worth a step off it */
+	CASE("holding")
+	{
+		begin(game_engine_king);
+		here = the_objective;
+		on_the_hill = TRUE;
+		ticks(2 * TICKS_PER_SECOND);
+		CHECK(item_radius > 0.0f && item_radius <= 1.0f, "on the hill, it goes for a weapon %.0f off", item_radius);
+		bot.goal_kind = _bots_goal_item;
+		bot.item_index = 1;
+		bot.goal_tick = now_tick;
+		bot.goal_point.x = here.x + 3.0f;
+		ticks(1);
+		CHECK(bot.goal_kind != _bots_goal_item, "on the hill, it goes on to a weapon off it");
 		return 0;
 	}
 	fprintf(stderr, "no case %s\n", case_name);
