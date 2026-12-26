@@ -33,6 +33,7 @@ struct bots_bot
 	long item_index, item_first_press_tick, item_check_tick;
 	struct { boolean valid; } path;
 	long path_failures, climb_until_tick;
+	boolean path_short;
 	long target_player_index, target_last_surface_index, target_seen_tick;
 	real_point3d target_last_position;
 	struct { struct { int active; } retreat; } combat;
