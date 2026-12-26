@@ -71,8 +71,12 @@ rails) */
 of an edge */
 #define LINK_SAMPLE_SPACING 0.3f
 #define LINK_EDGE_SAMPLES 48
-/* the places looked from at each call */
-#define LINK_SAMPLES_A_CALL 192
+/* how much is done at a call: so many lines tried in the level (about two
+milliseconds of them), a tick of a flight counted as some of them */
+#define LINK_WORK_A_CALL 3000
+#define LINK_FLIGHT_TICK_WORK 3
+/* a place's part done at once: a cell of those about it, or the way down */
+#define LINK_SAMPLE_PARTS 10
 /* how far inside its edge a place to stand on is */
 #define LINK_INSIDE 0.15f
 /* a player's body; how far before the edge the last of a jump's run is */
@@ -150,6 +154,11 @@ static struct
 	struct bots_link_sample *samples;
 	long sample_count;
 	long sample_index;
+	long sample_part;
+	/* the next place to look at in that part; NONE at its start */
+	long sample_to;
+	/* done at this call */
+	long work;
 	long cells[LINK_CELLS];
 	struct bots_link links[MAXIMUM_LINKS];
 	long link_count;
@@ -412,6 +421,7 @@ static boolean links_prepare(struct collision_bsp const *bsp, byte const *walkab
 			if (!bots_links.samples)
 				break;
 			bots_links.sample_count = count;
+			bots_links.sample_to = NONE;
 			for (index = 0; index < LINK_CELLS; index++)
 				bots_links.cells[index] = NONE;
 		}
@@ -420,67 +430,58 @@ static boolean links_prepare(struct collision_bsp const *bsp, byte const *walkab
 	return bots_links.samples != NULL;
 }
 
-/* whether the level is between the two points */
-static boolean link_blocked(real_point3d const *from, real_point3d const *to)
+/* the part of the way between the two points up to the first of the level on
+it: 1 for none */
+static real link_way_clear(real_point3d const *from, real_point3d const *to)
 {
 	struct collision_result collision;
 	real_vector3d vector;
 
+	bots_links.work++;
 	vector.i = to->x - from->x;
 	vector.j = to->y - from->y;
 	vector.k = to->z - from->z;
 	return collision_test_vector(FLAG(_collision_test_structure_bit) |
 		FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_back_facing_surfaces_bit),
-		from, &vector, NONE, &collision);
+		from, &vector, NONE, &collision) ? MIN(collision.t, 0.999f) : 1.0f;
 }
 
-/* whether the level is in the way of a player's body between the two points,
-or a hand's breadth of either side (Chiron's walls have slits) */
+/* whether the level is between the two points */
+static boolean link_blocked(real_point3d const *from, real_point3d const *to)
+{
+	return link_way_clear(from, to) < 1.0f;
+}
+
+/* the same for a player's body: the line, and a hand's breadth to either side
+(Chiron's walls have slits); no further than the first of the lines blocked
+where only that is asked */
 #define LINK_BODY_HALF 0.17f
-static boolean link_body_blocked(real_point3d const *from, real_point3d const *to)
+static real link_body_way_clear(real_point3d const *from, real_point3d const *to, boolean whole)
 {
 	real x = to->x - from->x, y = to->y - from->y;
-	real length = MAX((real)sqrt(x * x + y * y), 0.01f);
+	real length = MAX((real)sqrt(x * x + y * y), 0.01f), clear = link_way_clear(from, to);
 	long side;
 
-	if (link_blocked(from, to))
-		return TRUE;
 	x *= LINK_BODY_HALF / length;
 	y *= LINK_BODY_HALF / length;
-	for (side = -1; side <= 1; side += 2)
+	for (side = -1; side <= 1 && (whole || clear >= 1.0f); side += 2)
 	{
 		real_point3d a = *from, b = *to;
+		real beside;
 
 		a.x -= y * (real)side;
 		a.y += x * (real)side;
 		b.x -= y * (real)side;
 		b.y += x * (real)side;
-		if (link_blocked(&a, &b))
-			return TRUE;
-	}
-	return FALSE;
-}
-
-/* how far to the first of the level in the way of a player's body, their
-whole distance for none */
-static real link_wall(real_point3d const *from, real_point3d const *to)
-{
-	real distance = link_distance(from, to), clear = 0.0f, step;
-
-	if (!link_body_blocked(from, to))
-		return distance;
-	for (step = distance * 0.5f; step > 0.02f; step *= 0.5f)
-	{
-		real part = (clear + step) / distance;
-		real_point3d place;
-
-		place.x = from->x + (to->x - from->x) * part;
-		place.y = from->y + (to->y - from->y) * part;
-		place.z = from->z + (to->z - from->z) * part;
-		if (!link_body_blocked(from, &place))
-			clear += step;
+		beside = link_way_clear(&a, &b);
+		clear = MIN(clear, beside);
 	}
 	return clear;
+}
+
+static boolean link_body_blocked(real_point3d const *from, real_point3d const *to)
+{
+	return link_body_way_clear(from, to, FALSE) < 1.0f;
 }
 
 /* the ticks until a jump is that high */
@@ -525,10 +526,10 @@ static boolean link_over(struct bots_link_sample const *from, struct bots_link_s
 		start.z += 0.05f;
 		end.z += 0.05f;
 		a.z = b.z = from->inside.z + height;
-		wall = link_wall(&a, &b);
-		if (wall < gap)
+		wall = link_body_way_clear(&a, &b, TRUE);
+		if (wall < 1.0f)
 		{
-			before = MIN(before, wall);
+			before = MIN(before, wall * gap);
 			continue;
 		}
 		a.z += LINK_HEAD;
@@ -548,6 +549,7 @@ static long link_floor_below(real_point3d const *point, real reach, real_point3d
 	struct collision_result collision;
 	real_vector3d down = { 0.0f, 0.0f, 0.0f };
 
+	bots_links.work++;
 	down.k = -reach;
 	if (!collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
 		point, &down, NONE, &collision) || collision.type != _collision_result_structure ||
@@ -657,6 +659,7 @@ static boolean link_flown(struct bots_link const *link)
 			LINK_BODY_RADIUS, NONE, &moved, &clipped, (short)NUMBEROF(planes), planes), index;
 
 		position = moved;
+		bots_links.work += LINK_FLIGHT_TICK_WORK;
 		/* (on the ground its legs take it on; in the air, only what it has) */
 		if (running || (count && link->kind != _bots_link_jump && position.z - LINK_BODY_RADIUS > link->from.z - 0.1f))
 		{
@@ -739,57 +742,53 @@ static void link_set(struct bots_link *place, short kind, struct bots_link_sampl
 	*place = made;
 }
 
-/* the links from one place to the other pieces' edges near it */
-static void links_from_sample(struct bots_link_sample const *from)
+/* the links from one place to the other pieces' edges near it, of one of the
+nine cells about it: the next to go on from when that is all for this call,
+NONE once it is done */
+static long links_from_sample(struct bots_link_sample const *from, long part, long index)
 {
-	long cell_x = link_cell_coordinate(from->point.x), cell_y = link_cell_coordinate(from->point.y);
-	long x, y;
+	long x = link_cell_coordinate(from->point.x) + part / 3 - 1, y = link_cell_coordinate(from->point.y) + part % 3 - 1;
 
-	for (x = cell_x - 1; x <= cell_x + 1; x++)
+	if (index == NONE)
+		index = bots_links.cells[link_cell(x, y)];
+	for (; index != NONE && bots_links.work < LINK_WORK_A_CALL; index = bots_links.samples[index].next)
 	{
-		for (y = cell_y - 1; y <= cell_y + 1; y++)
+		struct bots_link_sample const *to = &bots_links.samples[index];
+		real gap, rise, cost, leap = LINK_LEAST_LEAP;
+		boolean jumped;
+		struct bots_link *link;
+
+		if (to->piece == from->piece || link_cell_coordinate(to->point.x) != x ||
+			link_cell_coordinate(to->point.y) != y)
 		{
-			long index;
-
-			for (index = bots_links.cells[link_cell(x, y)]; index != NONE; index = bots_links.samples[index].next)
-			{
-				struct bots_link_sample const *to = &bots_links.samples[index];
-				real gap, rise, cost, leap = LINK_LEAST_LEAP;
-				boolean jumped;
-				struct bots_link *link;
-
-				if (to->piece == from->piece || link_cell_coordinate(to->point.x) != x ||
-					link_cell_coordinate(to->point.y) != y)
-				{
-					continue;
-				}
-				gap = link_distance2d(&from->point, &to->point);
-				rise = to->point.z - from->point.z;
-				if (rise > LINK_MAXIMUM_RISE || rise < -LINK_MAXIMUM_DROP || gap > link_maximum_gap(rise) ||
-					(rise < -LINK_DROP_CLEAR && gap < LINK_DROP_GAP))
-				{
-					continue;
-				}
-				jumped = gap > LINK_WALKED_GAP || rise > LINK_WALKED_RISE;
-				cost = gap + 3.0f * MAX(rise, 0.0f) + 0.5f * MAX(-rise, 0.0f) + (jumped ? 1.0f : 0.0f);
-				link = link_place(from->piece, to->piece, &from->point, cost);
-				if (!link)
-					continue;
-				/* (over a low wall: jumped) */
-				if (!jumped && !link_clear(from, to, LINK_WALKED_RISE))
-				{
-					jumped = TRUE;
-					cost += 1.0f;
-				}
-				if ((jumped ? link_over(from, to, &leap) : link_clear(from, to, 0.4f)) &&
-					(gap < LINK_LANDED_GAP || link_landing(&from->point, &to->inside)))
-				{
-					link_set(link, jumped ? _bots_link_jump : _bots_link_walk, from, to->piece, to->surface_index,
-						&to->inside, cost, leap);
-				}
-			}
+			continue;
+		}
+		gap = link_distance2d(&from->point, &to->point);
+		rise = to->point.z - from->point.z;
+		if (rise > LINK_MAXIMUM_RISE || rise < -LINK_MAXIMUM_DROP || gap > link_maximum_gap(rise) ||
+			(rise < -LINK_DROP_CLEAR && gap < LINK_DROP_GAP))
+		{
+			continue;
+		}
+		jumped = gap > LINK_WALKED_GAP || rise > LINK_WALKED_RISE;
+		cost = gap + 3.0f * MAX(rise, 0.0f) + 0.5f * MAX(-rise, 0.0f) + (jumped ? 1.0f : 0.0f);
+		link = link_place(from->piece, to->piece, &from->point, cost);
+		if (!link)
+			continue;
+		/* (over a low wall: jumped) */
+		if (!jumped && !link_clear(from, to, LINK_WALKED_RISE))
+		{
+			jumped = TRUE;
+			cost += 1.0f;
+		}
+		if ((gap < LINK_LANDED_GAP || link_landing(&from->point, &to->inside)) &&
+			(jumped ? link_over(from, to, &leap) : link_clear(from, to, 0.4f)))
+		{
+			link_set(link, jumped ? _bots_link_jump : _bots_link_walk, from, to->piece, to->surface_index,
+				&to->inside, cost, leap);
 		}
 	}
+	return index;
 }
 
 /* the link from one place on an edge down onto the floor below it, walked
@@ -1025,6 +1024,7 @@ boolean bots_links_find(struct collision_bsp const *bsp, byte const *walkable, l
 {
 	long count;
 
+	bots_links.work = 0;
 	if (bots_links.ready)
 		return TRUE;
 	if (!bots_links.pieces)
@@ -1038,12 +1038,23 @@ boolean bots_links_find(struct collision_bsp const *bsp, byte const *walkable, l
 		}
 		return FALSE;
 	}
-	for (count = 0; count < LINK_SAMPLES_A_CALL && bots_links.sample_index < bots_links.sample_count; count++)
+	while (bots_links.work < LINK_WORK_A_CALL && bots_links.sample_index < bots_links.sample_count)
 	{
-		struct bots_link_sample const *from = &bots_links.samples[bots_links.sample_index++];
+		struct bots_link_sample const *from = &bots_links.samples[bots_links.sample_index];
 
-		links_from_sample(from);
-		link_down(from);
+		if (bots_links.sample_part < LINK_SAMPLE_PARTS - 1)
+			bots_links.sample_to = links_from_sample(from, bots_links.sample_part, bots_links.sample_to);
+		else
+			link_down(from);
+		if (bots_links.sample_to != NONE)
+			break;
+		if (++bots_links.sample_part >= LINK_SAMPLE_PARTS)
+		{
+			bots_links.sample_part = 0;
+			bots_links.sample_index++;
+		}
+		/* (each looks through its cells, whatever it tries) */
+		bots_links.work++;
 	}
 	if (bots_links.sample_index < bots_links.sample_count)
 		return FALSE;

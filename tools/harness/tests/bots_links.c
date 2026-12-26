@@ -28,7 +28,7 @@ enum { _collision_test_for_bipeds_dead_flags = 0xC0A0 };
 enum { _collision_result_none, _collision_result_structure };
 
 struct tag_block { long count; void *address; };
-struct collision_result { short type; real_point3d point; long surface_index; };
+struct collision_result { short type; real t; real_point3d point; long surface_index; };
 typedef struct { real_vector3d n; real d; } real_plane3d;
 struct collision_plane { real_plane3d plane; long object_index; long surface_index; };
 
@@ -76,6 +76,7 @@ static boolean collision_test_vector(unsigned long flags, real_point3d const *po
 	long index, step;
 
 	collision->type = _collision_result_none;
+	collision->t = 1.0f;
 	for (step = 0; step <= 200; step++)
 	{
 		real t = (real)step / 200.0f;
@@ -86,13 +87,17 @@ static boolean collision_test_vector(unsigned long flags, real_point3d const *po
 			struct wall const *w = &walls[index];
 
 			if (x > w->x0 && x < w->x1 && y > w->y0 && y < w->y1 && z > w->z0 && z < w->z1)
+			{
+				collision->t = t;
 				return TRUE;
+			}
 		}
 	}
 	if (vector->k < 0.0f && vector->i == 0.0f && vector->j == 0.0f &&
 		(index = floor_below(point->x, point->y, point->z, -vector->k)) != NONE)
 	{
 		collision->type = _collision_result_structure;
+		collision->t = (point->z - floors[index].z) / -vector->k;
 		collision->point.x = point->x;
 		collision->point.y = point->y;
 		collision->point.z = floors[index].z;

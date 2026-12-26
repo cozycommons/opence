@@ -1143,7 +1143,7 @@ or most of the points halfway from it to its corners, have the level less
 than half a biped's height above them; a large one (Chill Out's red flag
 stands on one floor of 14 square units, with a wall over the middle of it)
 only when that is most of all its floor */
-#define BOTS_PATHS_SCAN_A_TICK 32
+#define BOTS_PATHS_SCAN_A_TICK 96
 #define BOTS_PATHS_SCAN_LARGE 0.75f
 #define BOTS_PATHS_SCAN_ROWS 6
 static boolean bots_point_covered(real_point3d const *floor)
