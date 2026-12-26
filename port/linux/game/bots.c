@@ -130,6 +130,7 @@ int halo_server_mode(void);
 #define BOTS_PATH_RADIUS 0.25f
 /* how near a path's step a bot is when it has reached it (across) */
 #define BOTS_STEP_REACHED 0.35f
+#define BOTS_STEP_REACHED_STUCK 0.1f
 /* a pathfinding surface's flag: walkable (path.c's) */
 #define BOTS_PATHFINDING_WALKABLE_BIT 6
 /* the items a bot remembers it found no way to, at once */
@@ -146,8 +147,19 @@ way with one further off */
 off than this; where there is one it goes to a weapon this near only */
 #define BOTS_OBJECTIVE_FIGHT_DISTANCE 4.0f
 #define BOTS_OBJECTIVE_ITEM_DISTANCE 4.0f
+#define BOTS_OBJECTIVE_ITEM_SECONDS 5
+/* on the hill, only what lies at its feet: a step off, and it holds nothing */
+#define BOTS_HILL_ITEM_DISTANCE 1.0f
 /* the longest a bot is at a link: a jump's run and flight, a teleporter */
 #define BOTS_LINK_TICKS (3 * TICKS_PER_SECOND)
+#define BOTS_LADDER_TURN 1.0f
+#define BOTS_LINK_BLOCKED_TICKS 8
+/* the least a jump is run at; how often a bot goes back for that */
+#define BOTS_LINK_JUMP_SPEED 0.05f
+#define BOTS_LINK_BACKS 2
+#define BOTS_LINK_FLIGHT_TICKS (3 * TICKS_PER_SECOND)
+#define BOTS_LINK_RUN_REACHED 0.3f
+#define BOTS_LINK_BLOCKED_SPEED 0.015f
 /* it turns to the way it jumps, at most this much a tick (degrees): a player
 runs fastest forwards, and a wide gap takes all of it; it draws its legs up
 this near the ledge */
@@ -331,6 +343,11 @@ struct bots_bot
 	long link_index;
 	long link_until_tick;
 	long link_jump_tick;
+	/* back to its run, for another: how often */
+	boolean link_back;
+	short link_backs;
+	/* its path ends at a place on the way to a goal further off */
+	boolean path_part;
 	/* where it was last tick (a teleporter's jump) */
 	real_point3d last_position;
 	/* an item it found no way to (on a ledge), not fetched again until then */
@@ -1111,6 +1128,8 @@ static void bots_paths_close_object(long object_index, char const *why)
 		}
 	}
 	bots_paths.closed_count += closed;
+	if (closed)
+		bots_links_changed();
 	platform_log("bots: %s %s at (%.1f %.1f %.1f): %ld walkable surfaces closed", why,
 		tag_get_name(object->definition_index), object->object.bounding_sphere_center.x,
 		object->object.bounding_sphere_center.y, object->object.bounding_sphere_center.z, closed);
@@ -1121,8 +1140,55 @@ the game's start: a floor that goes on under a wall (Longest's bases: the
 floor's strips under the walls joined the rooms either side, and a team's
 bots walked into the wall a whole game). A surface is closed whose middle,
 or most of the points halfway from it to its corners, have the level less
-than half a biped's height above them */
-#define BOTS_PATHS_SCAN_A_TICK 32
+than half a biped's height above them; a large one (Chill Out's red flag
+stands on one floor of 14 square units, with a wall over the middle of it)
+only when that is most of all its floor */
+#define BOTS_PATHS_SCAN_A_TICK 96
+#define BOTS_PATHS_SCAN_LARGE 0.75f
+#define BOTS_PATHS_SCAN_ROWS 6
+static boolean bots_point_covered(real_point3d const *floor)
+{
+	real_vector3d up = { 0.0f, 0.0f, 0.35f };
+	struct collision_result collision;
+	real_point3d point = *floor;
+
+	point.z += 0.05f;
+	return collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+		FLAG(_collision_test_back_facing_surfaces_bit), &point, &up, NONE, &collision);
+}
+
+/* whether most of the surface's floor is covered, looked at in rows over
+each triangle from its middle to an edge, every place of the same area */
+static boolean bots_surface_covered(real_point3d const *corners, long corner_count, real_point3d const *middle)
+{
+	real covered = 0.0f, open = 0.0f;
+	long corner, row, along;
+
+	for (corner = 0; corner < corner_count; corner++)
+	{
+		real_point3d const *a = &corners[corner], *b = &corners[(corner + 1) % corner_count];
+		real area = (real)fabs((a->x - middle->x) * (b->y - middle->y) - (a->y - middle->y) * (b->x - middle->x));
+
+		for (row = 0; row < BOTS_PATHS_SCAN_ROWS; row++)
+		{
+			for (along = 0; along <= row; along++)
+			{
+				real u = ((real)row + 0.67f) / (real)BOTS_PATHS_SCAN_ROWS, v = ((real)along + 0.5f) / (real)(row + 1);
+				real_point3d point;
+
+				point.x = middle->x + u * (a->x + v * (b->x - a->x) - middle->x);
+				point.y = middle->y + u * (a->y + v * (b->y - a->y) - middle->y);
+				point.z = middle->z + u * (a->z + v * (b->z - a->z) - middle->z);
+				if (bots_point_covered(&point))
+					covered += area;
+				else
+					open += area;
+			}
+		}
+	}
+	return covered > open;
+}
+
 static void bots_paths_scan(void)
 {
 	struct collision_bsp const *bsp;
@@ -1152,10 +1218,6 @@ static void bots_paths_scan(void)
 		points between it and the corners) */
 		for (sample = -1; sample < corner_count; sample++)
 		{
-			unsigned long flags = FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
-				FLAG(_collision_test_back_facing_surfaces_bit);
-			real_vector3d up = { 0.0f, 0.0f, 0.35f };
-			struct collision_result collision;
 			real_point3d point = middle;
 
 			if (sample >= 0)
@@ -1164,8 +1226,7 @@ static void bots_paths_scan(void)
 				point.y = 0.5f * (middle.y + corners[sample].y);
 				point.z = 0.5f * (middle.z + corners[sample].z);
 			}
-			point.z += 0.05f;
-			if (collision_test_vector(flags, &point, &up, NONE, &collision))
+			if (bots_point_covered(&point))
 			{
 				if (sample < 0)
 				{
@@ -1175,7 +1236,8 @@ static void bots_paths_scan(void)
 				covered++;
 			}
 		}
-		if (covered * 2 > corner_count)
+		if (covered * 2 > corner_count &&
+			(reach < BOTS_PATHS_SCAN_LARGE || bots_surface_covered(corners, corner_count, &middle)))
 		{
 			bots_paths.walkable[surface_index] &= (byte)~FLAG(BOTS_PATHFINDING_WALKABLE_BIT);
 			bots_paths.roofed_count++;
@@ -1228,6 +1290,7 @@ static void bots_paths_find_links(void)
 	}
 	bots_paths_link_teleporters();
 	bots_paths.links_done = TRUE;
+
 	platform_log("bots: %ld ways between the pieces of the floor (tick %ld)", bots_links_count(), game_time_get());
 }
 
@@ -1641,8 +1704,8 @@ static void bots_search(struct bots_bot *bot, long unit_index)
 	struct path_result path;
 	real_point3d start, goal_point = bot->goal_point;
 	long start_surface_index, goal_surface_index = bot->goal_surface_index;
-	struct bots_link *link;
-	boolean reached;
+	struct bots_route route;
+	boolean routed, reached;
 
 	if (bots_globals.tick_searches >= BOTS_SEARCHES_A_TICK || bot->goal_surface_index == NONE)
 		return;
@@ -1667,13 +1730,16 @@ static void bots_search(struct bots_bot *bot, long unit_index)
 		bot->path_tick = game_time_get();
 		return;
 	}
-	/* (a goal on another piece of the floor: to the way over to it first) */
-	bot->link_index = bots_links_route(start_surface_index, &start, bot->goal_surface_index, &bot->goal_point);
-	link = bots_links_get(bot->link_index);
-	if (link)
+	/* (a goal far off, or on another piece of the floor: some way along the
+	way there first, or to the link it takes) */
+	bot->link_index = NONE;
+	routed = bots_links_route(start_surface_index, &start, bot->goal_surface_index, &bot->goal_point, bot->path_short,
+		game_time_get(), &route);
+	if (routed)
 	{
-		goal_point = link->run;
-		goal_surface_index = link->run_surface_index;
+		bot->link_index = route.link_index;
+		goal_point = route.point;
+		goal_surface_index = route.surface_index;
 	}
 	bots_globals.tick_searches++;
 	bots_globals.searches++;
@@ -1684,9 +1750,7 @@ static void bots_search(struct bots_bot *bot, long unit_index)
 	/* (the walkable surfaces less those closed by what is in the way) */
 	if (bots_paths_copy() && state->structure == bots_paths.source)
 		state->structure = &bots_paths.structure;
-	/* (a path to as near the goal as the search reaches: a long way across a
-	large level is more surfaces than a search holds, and the bot searches
-	again from there) */
+	/* (a path to as near the goal as the search reaches) */
 	path_state_destination(state, &goal_point, goal_surface_index, 1000.0f);
 	path_state_find(state);
 	reached = state->node_count > 0 && path_node_from_hash_table(state, goal_surface_index) != NONE;
@@ -1704,6 +1768,7 @@ static void bots_search(struct bots_bot *bot, long unit_index)
 		bot->path = path;
 		bot->path.step_index = 0;
 		bot->path_failures = 0;
+		bot->path_part = routed && reached && bot->link_index == NONE;
 		bot->path_short = !reached;
 		if (!bot->path_short)
 			bot->climb_until_tick = 0;
@@ -1910,6 +1975,7 @@ static void bots_set_goal(struct bots_bot *bot, short kind, real_point3d const *
 	bot->goal_tick = game_time_get();
 	bot->path.valid = FALSE;
 	bot->path_failures = 0;
+	bot->path_short = FALSE;
 	bot->climb_until_tick = 0;
 }
 
@@ -2447,7 +2513,9 @@ static void bots_choose_goal(struct bots_bot *bot, long player_index, real_point
 		struct item_datum *item = (struct item_datum *)object_try_and_get_and_verify_type(bot->item_index,
 			_object_mask_weapon | FLAG(_object_type_equipment));
 
-		if (item && item->object.parent_object_index == NONE && now - bot->goal_tick < TICKS_PER_SECOND * 15 &&
+		if (item && item->object.parent_object_index == NONE &&
+			!(on_hill && bots_distance2d(&bot->goal_point, position) > BOTS_HILL_ITEM_DISTANCE) &&
+			now - bot->goal_tick < TICKS_PER_SECOND * (has_objective ? BOTS_OBJECTIVE_ITEM_SECONDS : 15) &&
 			(bot->item_first_press_tick < bot->goal_tick || now - bot->item_first_press_tick < TICKS_PER_SECOND * 3))
 		{
 			return;
@@ -2458,10 +2526,10 @@ static void bots_choose_goal(struct bots_bot *bot, long player_index, real_point
 		bot->goal_kind = _bots_goal_none;
 		bot->item_check_tick = now + TICKS_PER_SECOND * 2;
 	}
-	if (now >= bot->item_check_tick)
+	if (now >= bot->item_check_tick && !(has_objective && fighting))
 	{
 		long item_index = bots_find_item(bot, unit_get(self_player->unit_index), position,
-			on_hill || has_objective ? BOTS_OBJECTIVE_ITEM_DISTANCE : fighting ? 8.0f : 20.0f);
+			on_hill ? BOTS_HILL_ITEM_DISTANCE : has_objective ? BOTS_OBJECTIVE_ITEM_DISTANCE : fighting ? 8.0f : 20.0f);
 
 		bot->item_check_tick = now + TICKS_PER_SECOND;
 		if (item_index != NONE)
@@ -2532,6 +2600,37 @@ static void bots_link_end(struct bots_bot *bot, boolean arrived)
 	bot->path_tick = game_time_get() - TICKS_PER_SECOND;
 }
 
+static boolean bots_on_ladder(struct bots_bot const *bot)
+{
+	struct bots_link const *link = bots_links_get(bot->link_index);
+
+	return bot->link_until_tick && link && link->kind == _bots_link_ladder;
+}
+
+/* whether another bot is at the foot of the ladder the bot has come to, or
+on its run to the jump: one at a time, or they push each other off it */
+static boolean bots_link_taken(struct bots_bot const *bot)
+{
+	struct bots_link const *link = bots_links_get(bot->link_index);
+	long index;
+
+	if (!link || (link->kind != _bots_link_ladder && link->kind != _bots_link_jump))
+		return FALSE;
+	for (index = 0; index < BOTS_MAXIMUM; index++)
+	{
+		struct bots_bot const *other = &bots_globals.bots[index];
+
+		if (other != bot && other->player_index != NONE && other->unit_index != NONE && other->link_until_tick &&
+			other->link_index == bot->link_index && (link->kind == _bots_link_ladder ?
+				other->last_position.z < link->from.z + BOTS_LADDER_TURN :
+				!other->link_jump_tick || game_time_get() < other->link_jump_tick + BOTS_LINK_BLOCKED_TICKS))
+		{
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 /* the direction over the link the bot is taking: from the run's start to
 the edge, the jump there, and down on the other side; or on to the
 teleporter. FALSE once it is over */
@@ -2539,6 +2638,8 @@ static boolean bots_follow_link(struct bots_bot *bot, real_point3d const *positi
 {
 	long now = game_time_get();
 	struct bots_link const *link = bots_links_get(bot->link_index);
+	real_vector3d const *velocity = &object_get(bot->unit_index)->object.translational_velocity;
+	boolean supported = bots_unit_support_surface(bot->unit_index) != NONE;
 	real x, y, length, along;
 
 	if (!link || now >= bot->link_until_tick)
@@ -2551,24 +2652,82 @@ static boolean bots_follow_link(struct bots_bot *bot, real_point3d const *positi
 		*direction = (real)atan2(link->from.y - position->y, link->from.x - position->x);
 		return TRUE;
 	}
-	if (bots_links_reached(bot->link_index, bots_unit_support_surface(bot->unit_index)))
+	if (bots_links_reached(bot->link_index, bots_unit_support_surface(bot->unit_index), position))
 	{
 		bots_link_end(bot, TRUE);
 		return FALSE;
+	}
+	/* (down on neither side: from there) */
+	if (link->kind != _bots_link_ladder && supported &&
+		position->z < MIN(MIN(link->from.z, link->run.z), link->to.z) - 0.5f)
+	{
+		bots_link_end(bot, FALSE);
+		return FALSE;
+	}
+	if (link->kind == _bots_link_ladder)
+	{
+		boolean below = position->z < link->to.z - 0.05f;
+		real beside = bots_angle_difference((real)atan2(link->to.y - link->from.y, link->to.x - link->from.x), link->facing);
+		boolean away = bots_distance2d(position, &link->from) > BOTS_STEP_REACHED;
+		real turn = BOTS_LINK_TURN * BOTS_DEGREES;
+
+		/* (to its foot, then into it, looking up: that is up; off at the
+		top. Turned from it, a player lets go) */
+		*direction = !below ? (real)atan2(link->to.y - position->y, link->to.x - position->x) :
+			away && position->z < link->from.z + 0.2f ?
+			(real)atan2(link->from.y - position->y, link->from.x - position->x) : link->facing;
+		/* (a floor to its side: over to that as it comes to the top) */
+		if (below && fabs(beside) > 45.0f * BOTS_DEGREES && position->z > link->to.z - 0.35f)
+			*direction = link->facing + (beside > 0.0f ? 75.0f : -75.0f) * BOTS_DEGREES;
+		bot->yaw += PIN(bots_angle_difference(link->facing, bot->yaw), -turn, turn);
+		bot->pitch = below ? 1.0f : 0.0f;
+		return TRUE;
 	}
 	x = link->to.x - link->from.x;
 	y = link->to.y - link->from.y;
 	length = MAX((real)sqrt(x * x + y * y), 0.01f);
 	along = ((position->x - link->from.x) * x + (position->y - link->from.y) * y) / length;
-	/* (two ticks' run before the edge, which it is off by the time the jump
-	is made; against a step, as near as the bot's own size lets it) */
-	if (link->kind == _bots_link_jump && !bot->link_jump_tick &&
-		bots_unit_support_surface(bot->unit_index) != NONE &&
-		along > (length > 2.0f * BOTS_PATH_RADIUS ? -0.2f : -BOTS_PATH_RADIUS - 0.15f))
+	if (supported && link->kind != _bots_link_jump && !bot->link_jump_tick && along > -1.0f &&
+		now > bot->link_until_tick - BOTS_LINK_TICKS + BOTS_LINK_BLOCKED_TICKS &&
+		velocity->i * velocity->i + velocity->j * velocity->j < BOTS_LINK_BLOCKED_SPEED * BOTS_LINK_BLOCKED_SPEED)
 	{
+		/* (against something short of the edge, a rail: over it) */
 		bot->link_jump_tick = now;
 	}
-	*direction = (real)atan2(link->to.y - position->y, link->to.x - position->x);
+	else if (supported && link->kind == _bots_link_jump)
+	{
+		boolean slow = (velocity->i * x + velocity->j * y) / length < BOTS_LINK_JUMP_SPEED * link->pace;
+		boolean fell_back = bot->link_jump_tick && now > bot->link_jump_tick + BOTS_LINK_BLOCKED_TICKS;
+
+		if (bot->link_back)
+			bot->link_back = bots_distance2d(position, &link->run) > BOTS_LINK_RUN_REACHED;
+		/* (too slow to get over, or down on the same side: again, from the
+		run's start) */
+		else if (fell_back || (!bot->link_jump_tick && along > -link->leap))
+		{
+			if ((slow || fell_back) && bot->link_backs < BOTS_LINK_BACKS)
+			{
+				bot->link_back = TRUE;
+				bot->link_backs++;
+				bot->link_jump_tick = 0;
+				bot->link_until_tick += TICKS_PER_SECOND;
+			}
+			else
+			{
+				bot->link_jump_tick = now;
+				bot->link_until_tick = MAX(bot->link_until_tick, now + BOTS_LINK_FLIGHT_TICKS);
+			}
+		}
+	}
+	if (bot->link_back)
+	{
+		*direction = (real)atan2(link->run.y - position->y, link->run.x - position->x);
+		return TRUE;
+	}
+	/* (on past where it comes down, until the floor there holds it) */
+	*direction = bots_distance2d(position, &link->to) < BOTS_STEP_REACHED && position->z < link->to.z + 0.3f ?
+		(real)atan2(y, x) :
+		(real)atan2(link->to.y - position->y, link->to.x - position->x);
 	if (link->kind == _bots_link_jump)
 	{
 		real turn = BOTS_LINK_TURN * BOTS_DEGREES;
@@ -2629,7 +2788,8 @@ static boolean bots_follow_path(struct bots_bot *bot, long unit_index, real_poin
 		{
 			struct path_step *step = &bot->path.steps[(long)bot->path.step_index];
 
-			if (bots_distance2d(&step->point, position) > BOTS_STEP_REACHED)
+			/* (caught on a corner it cut: all the way round it) */
+			if (bots_distance2d(&step->point, position) > (bot->stuck_count ? BOTS_STEP_REACHED_STUCK : BOTS_STEP_REACHED))
 				break;
 			bot->path.step_index++;
 		}
@@ -2650,13 +2810,26 @@ static boolean bots_follow_path(struct bots_bot *bot, long unit_index, real_poin
 			/* (at the link's run: over it) */
 			if (bot->path.steps_finish_path && bots_links_get(bot->link_index))
 			{
-				bot->link_until_tick = now + BOTS_LINK_TICKS;
+				struct bots_link const *link = bots_links_get(bot->link_index);
+
+				if (bots_link_taken(bot))
+				{
+					bot->path.valid = TRUE;
+					return FALSE;
+				}
+				bot->link_until_tick = now + BOTS_LINK_TICKS + (link->kind == _bots_link_ladder ?
+					(long)((link->to.z - link->from.z) * TICKS_PER_SECOND) + TICKS_PER_SECOND : 0);
 				bot->link_jump_tick = 0;
+				bot->link_back = FALSE;
+				bot->link_backs = 0;
+				/* (it stood at the run: not stuck on the way over) */
+				bot->stuck_position = *position;
+				bot->stuck_tick = now;
 				if (bots_follow_link(bot, position, direction))
 					return TRUE;
 			}
-			/* (the whole way walked: there) */
-			else if (bot->path.steps_finish_path)
+			/* (the whole way walked: there; a part of it: the next) */
+			else if (bot->path.steps_finish_path && !bot->path_part)
 				return FALSE;
 			bots_search(bot, unit_index);
 		}
@@ -3484,8 +3657,11 @@ static void bots_bot_walk(struct bots_bot *bot, struct bots_tick *tick)
 
 		tick->move_direction = direction;
 		tick->moving = TRUE;
-		bot->yaw += PIN(off, -turn, turn);
-		bot->pitch += PIN(-bot->pitch, -0.05f, 0.05f);
+		if (!bots_on_ladder(bot))
+		{
+			bot->yaw += PIN(off, -turn, turn);
+			bot->pitch += PIN(-bot->pitch, -0.05f, 0.05f);
+		}
 		if (bot->climb_until_tick && tick->now < bot->climb_until_tick && (bot->climb_until_tick - tick->now) % 20 == 0)
 			tick->flags |= FLAG(_unit_control_jump_bit);
 	}
@@ -3723,7 +3899,7 @@ static void bots_bot_unstick(struct bots_bot *bot, struct bots_tick *tick)
 
 	if (now - bot->stuck_tick >= TICKS_PER_SECOND)
 	{
-		if (tick->moving && bots_distance2d(&tick->position, &bot->stuck_position) < 0.4f &&
+		if (tick->moving && bots_distance3d(&tick->position, &bot->stuck_position) < 0.4f &&
 			tick->object->object.parent_object_index == NONE)
 		{
 			long duration;
@@ -3843,6 +4019,7 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 		bot->next_look_tick = tick.now + (bot_index % 3);
 		bot->climb_until_tick = 0;
 		bot->link_index = NONE;
+		bot->path_part = FALSE;
 		bot->link_until_tick = 0;
 		bot->link_jump_tick = 0;
 		bot->path_short = FALSE;
@@ -3930,8 +4107,14 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 	{
 		real direction;
 
+		/* (at a run: a halt to shoot is for a fight with nowhere to go) */
 		if (bots_follow_path(bot, tick.player->unit_index, &tick.position, &direction))
+		{
 			tick.move_direction = direction;
+			tick.moving = TRUE;
+			tick.throttle_scale = 1.0f;
+			tick.flags &= ~FLAG(_unit_control_crouch_modifier_bit);
+		}
 	}
 	bots_bot_weapons(bot, &tick);
 	bots_bot_unstick(bot, &tick);
@@ -3952,6 +4135,8 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 		tick.flags |= FLAG(_unit_control_crouch_modifier_bit);
 	}
 
+	if (bot->link_until_tick && bots_links_get(bot->link_index))
+		tick.throttle_scale = bots_links_get(bot->link_index)->pace;
 	if (tick.moving)
 	{
 		real relative = bots_angle_difference(tick.move_direction, bot->yaw);

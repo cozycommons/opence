@@ -11,11 +11,12 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from harness import CHECK_FAILED, build, enum_with, function, mutated, read, run  # noqa: E402
 
-CASES = ["kept", "past-its-time", "moves", "floors", "carrier", "enemy-seen"]
+CASES = ["kept", "past-its-time", "moves", "floors", "carrier", "enemy-seen", "weapons", "holding"]
 
 FUNCTIONS = ("bots_distance2d", "bots_distance3d", "bots_set_goal", "bots_set_objective_point",
              "bots_objective_mode", "bots_choose_goal")
-CONSTANTS = ("BOTS_PI", "BOTS_OBJECTIVE_ITEM_DISTANCE")
+CONSTANTS = ("BOTS_PI", "BOTS_OBJECTIVE_ITEM_DISTANCE", "BOTS_OBJECTIVE_ITEM_SECONDS",
+             "BOTS_HILL_ITEM_DISTANCE")
 
 NEGATIVE_CONTROLS = {
     "chosen-again-every-3-s": (("bot->goal_kind == _bots_goal_objective ? 60 :",
@@ -29,7 +30,11 @@ NEGATIVE_CONTROLS = {
     "the-enemy-before-the-objective": (("!holds_ball && bot->goal_kind != _bots_goal_objective &&", "!holds_ball &&"),
                                        "enemy-seen"),
     "no-enemy-followed": (("(has_objective ? 3 : 8)", "0"), "enemy-seen"),
-    "a-weapon-far-off-the-way": (("on_hill || has_objective ?", "on_hill ?"), "enemy-seen"),
+    "a-weapon-far-off-the-way": (("has_objective ? BOTS_OBJECTIVE_ITEM_DISTANCE :", ""), "enemy-seen"),
+    "a-weapon-in-a-fight": (("&& !(has_objective && fighting))", ")"), "weapons"),
+    "a-weapon-a-long-while": (("has_objective ? BOTS_OBJECTIVE_ITEM_SECONDS : 15", "15"), "weapons"),
+    "a-weapon-off-the-hill": (("on_hill ? BOTS_HILL_ITEM_DISTANCE :", ""), "holding"),
+    "on-to-the-weapon-from-the-hill": (("!(on_hill && bots_distance2d", "!(FALSE && bots_distance2d"), "holding"),
 }
 
 
