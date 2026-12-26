@@ -214,6 +214,29 @@ int main(int argc, char **argv)
 		}
 		return 0;
 	}
+	/* with an objective, no weapon is looked for in a fight, nor gone for long */
+	CASE("weapons")
+	{
+		begin(game_engine_ctf);
+		ticks(1);
+		item_radius = 0.0f;
+		for (index = 0; index < 3 * TICKS_PER_SECOND; index++)
+		{
+			now_tick++;
+			bots_choose_goal(&bot, 0, &here, TRUE);
+		}
+		CHECK(item_radius == 0.0f, "a weapon looked for in a fight");
+		ticks(2 * TICKS_PER_SECOND);
+		CHECK(item_radius > 0.0f, "none looked for after it");
+		bot.goal_kind = _bots_goal_item;
+		bot.item_index = 1;
+		bot.goal_tick = now_tick;
+		ticks(4 * TICKS_PER_SECOND);
+		CHECK(bot.goal_kind == _bots_goal_item, "a weapon near is left at once");
+		ticks(2 * TICKS_PER_SECOND);
+		CHECK(bot.goal_kind != _bots_goal_item, "a weapon it does not get is gone for a long while");
+		return 0;
+	}
 	fprintf(stderr, "no case %s\n", case_name);
 	return 2;
 }

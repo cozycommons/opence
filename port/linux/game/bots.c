@@ -130,6 +130,7 @@ int halo_server_mode(void);
 #define BOTS_PATH_RADIUS 0.25f
 /* how near a path's step a bot is when it has reached it (across) */
 #define BOTS_STEP_REACHED 0.35f
+#define BOTS_STEP_REACHED_STUCK 0.1f
 /* a pathfinding surface's flag: walkable (path.c's) */
 #define BOTS_PATHFINDING_WALKABLE_BIT 6
 /* the items a bot remembers it found no way to, at once */
@@ -146,6 +147,7 @@ way with one further off */
 off than this; where there is one it goes to a weapon this near only */
 #define BOTS_OBJECTIVE_FIGHT_DISTANCE 4.0f
 #define BOTS_OBJECTIVE_ITEM_DISTANCE 4.0f
+#define BOTS_OBJECTIVE_ITEM_SECONDS 5
 /* the longest a bot is at a link: a jump's run and flight, a teleporter */
 #define BOTS_LINK_TICKS (3 * TICKS_PER_SECOND)
 #define BOTS_LADDER_TURN 1.0f
@@ -2510,7 +2512,7 @@ static void bots_choose_goal(struct bots_bot *bot, long player_index, real_point
 			_object_mask_weapon | FLAG(_object_type_equipment));
 
 		if (item && item->object.parent_object_index == NONE &&
-			now - bot->goal_tick < TICKS_PER_SECOND * 15 &&
+			now - bot->goal_tick < TICKS_PER_SECOND * (has_objective ? BOTS_OBJECTIVE_ITEM_SECONDS : 15) &&
 			(bot->item_first_press_tick < bot->goal_tick || now - bot->item_first_press_tick < TICKS_PER_SECOND * 3))
 		{
 			return;
@@ -2521,7 +2523,7 @@ static void bots_choose_goal(struct bots_bot *bot, long player_index, real_point
 		bot->goal_kind = _bots_goal_none;
 		bot->item_check_tick = now + TICKS_PER_SECOND * 2;
 	}
-	if (now >= bot->item_check_tick)
+	if (now >= bot->item_check_tick && !(has_objective && fighting))
 	{
 		long item_index = bots_find_item(bot, unit_get(self_player->unit_index), position,
 			on_hill || has_objective ? BOTS_OBJECTIVE_ITEM_DISTANCE : fighting ? 8.0f : 20.0f);
@@ -2783,7 +2785,8 @@ static boolean bots_follow_path(struct bots_bot *bot, long unit_index, real_poin
 		{
 			struct path_step *step = &bot->path.steps[(long)bot->path.step_index];
 
-			if (bots_distance2d(&step->point, position) > BOTS_STEP_REACHED)
+			/* (caught on a corner it cut: all the way round it) */
+			if (bots_distance2d(&step->point, position) > (bot->stuck_count ? BOTS_STEP_REACHED_STUCK : BOTS_STEP_REACHED))
 				break;
 			bot->path.step_index++;
 		}
@@ -4101,8 +4104,14 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 	{
 		real direction;
 
+		/* (at a run: a halt to shoot is for a fight with nowhere to go) */
 		if (bots_follow_path(bot, tick.player->unit_index, &tick.position, &direction))
+		{
 			tick.move_direction = direction;
+			tick.moving = TRUE;
+			tick.throttle_scale = 1.0f;
+			tick.flags &= ~FLAG(_unit_control_crouch_modifier_bit);
+		}
 	}
 	bots_bot_weapons(bot, &tick);
 	bots_bot_unstick(bot, &tick);
