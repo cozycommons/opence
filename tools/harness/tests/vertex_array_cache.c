@@ -1,6 +1,6 @@
 /* The web build's vertex arrays for draws from the mirror (d3d8_gl.c: vertex_array_cache_use and what it calls) against a
 GL that keeps each vertex array's pointers and element array buffer: a draw is always given a vertex array that reads its
-streams from where it asked, and making room leaves the ones in use alone. */
+streams from where it asked, making room leaves the ones in use alone, and the unused go a few each frame. */
 #include "harness.h"
 
 typedef unsigned int GLuint;
@@ -220,6 +220,45 @@ int main(int argc, char **argv)
 		for (index = 0; index < IN_USE; index++)
 			CHECK(gl_arrays[first_names[index]].deleted, "a vertex array no draw used for %lu frames was kept", frame);
 		check_counts();
+		return 0;
+	}
+	CASE("swept")
+	{
+		/* as in-use-stay, with each frame ended as D3DDevice_Swap ends it: the unused go a part of the slots at a time,
+		never many in one frame, and the ones in use are found where they were, whatever was deleted around them. (More
+		draws begin once the cache has unused vertex arrays in it: theirs are put after those, in the slots that
+		searches reach past them.) */
+		enum { LATE_FRAME = 30 };
+		static GLuint late_names[IN_USE];
+
+		for (frame = 0; frame < 5 * FRAMES; frame++, device.frame++)
+		{
+			GLuint deleted_before = gl_deleted_count;
+
+			for (index = 0; index < IN_USE; index++)
+			{
+				GLuint name = draw(index * 4096, index * 512);
+
+				if (!frame)
+					first_names[index] = name;
+				CHECK(name == first_names[index], "frame %lu: draw %lu's vertex array was made again", frame, index);
+			}
+			for (index = 0; index < IN_USE && frame >= LATE_FRAME; index++)
+			{
+				GLuint name = draw(0x40000000 + index * 4096, index * 512 + 8);
+
+				if (frame == LATE_FRAME)
+					late_names[index] = name;
+				CHECK(name == late_names[index], "frame %lu: later draw %lu's vertex array was made again", frame, index);
+			}
+			for (index = 0; index < NEW_A_FRAME; index++)
+				draw(0x1000000 + made_new++ * 64, 12);
+			vertex_array_cache_sweep();
+			CHECK(gl_deleted_count - deleted_before <= VERTEX_ARRAY_CACHE_SWEEP_SLOTS,
+				"frame %lu: %u vertex arrays deleted in one frame", frame, gl_deleted_count - deleted_before);
+			check_counts();
+		}
+		CHECK(gl_deleted_count >= 4 * FRAMES * NEW_A_FRAME, "only %u of the unused vertex arrays were deleted", gl_deleted_count);
 		return 0;
 	}
 	CHECK(0, "unknown case %s", case_name);

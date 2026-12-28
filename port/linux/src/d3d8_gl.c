@@ -8437,11 +8437,14 @@ made the first time, and the draw binds it: one call. Other draws use the
 device's own vertex array, pointed as before. A vertex array holds the
 element array buffer's binding too, kept here for each. Past
 VERTEX_ARRAY_CACHE_MAXIMUM, the ones no draw has used for a few frames are
-deleted (vertex_array_cache_trim). */
+deleted (vertex_array_cache_trim); with more than half of that, a few of
+them each frame (vertex_array_cache_sweep). */
 #define VERTEX_ARRAY_CACHE_SLOTS 8192
 #define VERTEX_ARRAY_CACHE_MAXIMUM 4096
 /* a vertex array drawn from no more than this many frames ago stays */
 #define VERTEX_ARRAY_CACHE_RECENT_FRAMES 2
+/* the slots vertex_array_cache_sweep looks through each frame */
+#define VERTEX_ARRAY_CACHE_SWEEP_SLOTS 512
 
 struct vertex_array_cache_entry
 {
@@ -8553,6 +8556,61 @@ static void vertex_array_cache_trim(void)
 		vertex_array_cache.slots[slot] = recent[index];
 	}
 	vertex_array_cache.count = count;
+}
+
+/* deletes the slot's vertex array. The entries after it, up to the next
+empty slot, are where they are because every slot from their own to there was
+taken: one whose search passes the emptied slot moves into it, to be found
+still, and so on from the slot that one leaves. */
+static void vertex_array_cache_remove(unsigned long slot)
+{
+	struct vertex_array_cache_entry *entry = vertex_array_cache.slots[slot];
+	unsigned long empty = slot, next;
+
+	if (vertex_array_cache.bound == entry)
+		vertex_array_cache_bind(NULL);
+	glDeleteVertexArrays(1, &entry->vertex_array);
+	free(entry);
+	vertex_array_cache.count--;
+	for (next = (slot + 1) % VERTEX_ARRAY_CACHE_SLOTS; vertex_array_cache.slots[next];
+		next = (next + 1) % VERTEX_ARRAY_CACHE_SLOTS)
+	{
+		unsigned long own = vertex_array_cache.slots[next]->hash % VERTEX_ARRAY_CACHE_SLOTS;
+
+		/* (the empty slot is no further back than its own) */
+		if ((next - own) % VERTEX_ARRAY_CACHE_SLOTS >= (next - empty) % VERTEX_ARRAY_CACHE_SLOTS)
+		{
+			vertex_array_cache.slots[empty] = vertex_array_cache.slots[next];
+			empty = next;
+		}
+	}
+	vertex_array_cache.slots[empty] = NULL;
+}
+
+/* Once a frame (D3DDevice_Swap). While the camera moves, the vertex arrays
+no draw uses any more pile up at a hundred or so a frame until there is no
+room, and then went in one frame, some thousands of calls into the browser
+every few seconds. With more than half the room taken, the ones in a part of
+the slots go each frame instead, the next part in the next frame; making room
+all at once is left for when they are made faster than that. */
+static void vertex_array_cache_sweep(void)
+{
+	static unsigned long next;
+	unsigned long remaining;
+
+	if (vertex_array_cache.count <= VERTEX_ARRAY_CACHE_MAXIMUM / 2)
+		return;
+	for (remaining = VERTEX_ARRAY_CACHE_SWEEP_SLOTS; remaining; remaining--)
+	{
+		unsigned long slot = next % VERTEX_ARRAY_CACHE_SLOTS;
+		const struct vertex_array_cache_entry *entry = vertex_array_cache.slots[slot];
+
+		/* (a slot emptied is looked at again: another entry may have moved into it) */
+		if (entry && device.frame - entry->drawn_frame > VERTEX_ARRAY_CACHE_RECENT_FRAMES)
+			vertex_array_cache_remove(slot);
+		else
+			next++;
+	}
 }
 
 /* binds the vertex array of the declaration reading its streams (streams,
@@ -10614,6 +10672,9 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 		device.stream_offset = 0;
 		device.index_offset = 0;
 		web_chunks_begin_frame();
+#ifdef HALO_WEB
+		vertex_array_cache_sweep();
+#endif
 #else
 		device.stream_offset = STREAM_BUFFER_SIZE; /* orphan next frame */
 		device.index_offset = INDEX_BUFFER_SIZE;
