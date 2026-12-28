@@ -58,6 +58,28 @@ For a new optimization profile (`--pgo=train`), the build compiles the
 profile runtime of LLVM for 32-bit x86 (`pgo/halo_profile_runtime.c`).
 LLVM for Windows supplies this runtime only for x86-64.
 
+### A profile of multiplayer matches
+
+The profiles in `pgo/` are of the campaign. The web build leaves out of its
+profile what those runs never ran, so multiplayer's own code gets no help from
+it. To record matches too, on a computer that has the game data in `assets\`:
+
+1. Enter `python configure.py --release --portable --pgo=train`.
+2. Enter `ninja build/windows/pgo-generate/OpenCE.exe`.
+3. Enter
+   `python tools/pgo_train.py --matches --with pgo/halo_linux.profdata
+   --binary build/windows/pgo-generate/OpenCE.exe --work build/pgo/matches
+   --output build/pgo/halo_matches.profdata` (one line).
+   The game plays six maps against eight bots, three minutes each, in a hidden
+   window: about twenty minutes. Leave the computer alone meanwhile. Each match
+   says how many kills it had; one without any stops the recording.
+4. For a web build with it, configure that build with
+   `--pgo-profile build/pgo/halo_matches.profdata`.
+
+`llvm-profdata` must be of LLVM 22 or later (`--llvm-profdata` names it if it
+is not in the `PATH`). A profile of the Windows build also fits the web build:
+nearly all of the functions both have compile alike.
+
 ## Start the game
 
 Enter `build\windows\OpenCE.exe`. Old shortcuts to `halo.exe` still work
