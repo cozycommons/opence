@@ -70,7 +70,7 @@ def test_arrays_of_one_slot_took_it_from_each_other():
 
 def test_each_pass_uploaded_its_indices():
     """(negative control) the upload not told to the cache, as before: one for each pass"""
-    old = mutated(code(), "\t\t\tindex_cache_uploaded(remembered, device.index_buffer, index_offset);", "\t\t\t;")
+    old = mutated(code(), "\t\t\tindex_cache_uploaded(remembered, device.index_buffer, index_offset, FALSE);", "\t\t\t;")
     status, output = case(old, "moving")
     assert status == CHECK_FAILED and "arrays made again" in output, output
 

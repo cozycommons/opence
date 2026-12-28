@@ -126,6 +126,25 @@ static void setup_streams(unsigned long first, unsigned long count)
 	stream_count = count;
 }
 
+/* (debug.gpu_stable_vertex_arrays is off here: test_indexed_draws.py has it on, with the real streams) */
+static int config_boolean(const char *name)
+{
+	(void)name;
+	return FALSE;
+}
+
+static unsigned long config_changes(void)
+{
+	return 0;
+}
+
+static unsigned long setup_streams_from(unsigned long first, unsigned long count, unsigned long back)
+{
+	(void)back;
+	setup_streams(first, count);
+	return 0;
+}
+
 static GLenum primitive_mode(D3DPRIMITIVETYPE type)
 {
 	(void)type;
