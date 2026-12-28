@@ -9268,7 +9268,11 @@ static BOOL index_cache_get(const WORD *indices, unsigned long count, unsigned l
 
 		if (!grown)
 		{
+			/* (the array whose place this was is forgotten whole: not written
+			into the frames' buffers any more, and nothing uploaded is its) */
 			entry->address = NULL;
+			entry->kept = 0;
+			entry->uploaded_buffer = 0;
 			return FALSE;
 		}
 		entry->copy = grown;

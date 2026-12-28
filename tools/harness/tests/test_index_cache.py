@@ -15,7 +15,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from harness import CHECK_FAILED, build, constant, function, mutated, read, run
 
-CASES = ["still", "moving", "stops-moving", "flicker", "same-slot", "held-back", "no-memory", "memory-runs-out"]
+CASES = ["still", "moving", "stops-moving", "flicker", "same-slot", "held-back", "no-memory", "memory-runs-out",
+         "forgotten-without-memory"]
 
 
 def code():
@@ -91,6 +92,14 @@ def test_the_frames_own_buffer_is_not_read_later():
 
 def test_new_indices_forget_the_upload():
     """(negative control) the upload of the indices the array had before is not the new ones'"""
-    remembering = mutated(code(), "\tentry->uploaded_buffer = 0;", "\t;")
+    remembering = mutated(code(), "\tentry->drawn_frame = device.frame;\n\t/* (what was uploaded is not these indices) */\n"
+                          "\tentry->uploaded_buffer = 0;", "\tentry->drawn_frame = device.frame;")
     status, output = case(remembering, "memory-runs-out")
     assert status == CHECK_FAILED and "is not the draw's" in output, output
+
+
+def test_an_array_forgotten_without_memory_is_not_written_again():
+    """(negative control) left as kept, the forgotten array is still written into the frames' buffers that lack it"""
+    half = mutated(code(), "\t\t\tentry->address = NULL;\n\t\t\tentry->kept = 0;", "\t\t\tentry->address = NULL;")
+    status, output = case(half, "forgotten-without-memory")
+    assert status == CHECK_FAILED and "after the array was forgotten" in output, output

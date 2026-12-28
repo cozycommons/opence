@@ -447,6 +447,56 @@ int main(int argc, char **argv)
 		draw(&first);
 		return 0;
 	}
+	CASE("forgotten-without-memory")
+	{
+		/* an array just kept, some of the frames' buffers still without it, loses its place to a longer one that there
+		is no memory to remember: it is forgotten whole, and the frames after that do not write it into their buffers */
+		enum { COUNT = 100, LONGER = 200 };
+		struct array same[INDEX_CACHE_PROBES], longer;
+		unsigned long index, slot, free_from = pool_used, writes;
+
+		for (index = 0; index < INDEX_CACHE_PROBES; index++)
+		{
+			pool_used = POOL - (index + 1) * INDEX_CACHE_SLOTS;
+			array_new(&same[index], COUNT);
+		}
+		/* (the longer array begins at the others' slot: index_cache_get's own sum) */
+		slot = (((unsigned long)same[0].indices >> 1) ^ (COUNT * 2654435761UL)) % INDEX_CACHE_SLOTS;
+		for (pool_used = free_from; pool_used < free_from + INDEX_CACHE_SLOTS; pool_used++)
+		{
+			if ((((unsigned long)(pool + pool_used) >> 1) ^ (LONGER * 2654435761UL)) % INDEX_CACHE_SLOTS == slot)
+				break;
+		}
+		CHECK(pool_used + LONGER <= POOL - INDEX_CACHE_PROBES * INDEX_CACHE_SLOTS, "room for the longer array");
+		array_new(&longer, LONGER);
+		/* seen, then kept: the first of them is not drawn after that, so it is the one drawn longest ago */
+		for (frame = 0; frame < 2; frame++)
+		{
+			for (index = 0; index < INDEX_CACHE_PROBES; index++)
+				draw(&same[index]);
+			frame_end();
+		}
+		for (index = 1; index < INDEX_CACHE_PROBES; index++)
+			draw(&same[index]);
+		CHECK(cache_writes == INDEX_CACHE_PROBES, "the arrays kept are in one frame's buffer, written %lu times", cache_writes);
+		no_memory = TRUE;
+		draw(&longer);
+		no_memory = FALSE;
+		frame_end();
+		for (index = 0; index < INDEX_CACHE_SLOTS; index++)
+			CHECK(index_cache.entries[index].address != same[0].indices, "the first array has lost its place");
+		writes = cache_writes;
+		for (frame = 0; frame < STREAM_BUFFER_RING; frame++)
+		{
+			for (index = 1; index < INDEX_CACHE_PROBES; index++)
+				CHECK(draw(&same[index]) || frame + 1 < STREAM_BUFFER_RING, "the arrays still kept are drawn from the buffers");
+			frame_end();
+		}
+		CHECK(cache_writes - writes == (INDEX_CACHE_PROBES - 1) * (STREAM_BUFFER_RING - 1),
+			"%lu writes into the buffers after the array was forgotten, for %d arrays still kept", cache_writes - writes,
+			INDEX_CACHE_PROBES - 1);
+		return 0;
+	}
 	CHECK(0, "unknown case %s", case_name);
 	return 1;
 }
