@@ -8,6 +8,7 @@ platform layer in ``port/linux/src``, and links an ELF executable at
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -439,28 +440,100 @@ def pgo_mode(sln: Any) -> str:
     return getattr(sln, "port_pgo", "use")
 
 
-def pgo_profile(sln: Any, own: Optional[Path], others: Sequence[Path], cc: str) -> Optional[Path]:
+class UnusableProfile(Exception):
+    """why a build cannot be optimised with a profile"""
+
+
+_profile_errors: Dict[Tuple[str, str], Optional[str]] = {}
+
+
+def profile_error(profile: Path, cc: str) -> Optional[str]:
+    """why the clang named cc does not read profile, or None if it does: it is
+    asked to (an empty file, no code made), so that a missing or damaged
+    profile, or one of a later LLVM, is found before anything is compiled"""
+    key = (str(profile), cc)
+    if key not in _profile_errors:
+        try:
+            result = subprocess.run([cc, f"-fprofile-use={profile}", "-fsyntax-only", "-x", "c", "-"],
+                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                                    check=False)
+            said = [line for line in result.stderr.splitlines() if "error:" in line]
+            _profile_errors[key] = None if result.returncode == 0 else \
+                (said[0].split("error:", 1)[1].strip() if said else f"it stops with status {result.returncode}")
+        except OSError as error:
+            _profile_errors[key] = str(error)
+    return _profile_errors[key]
+
+
+def usable_profile(sln: Any, own: Optional[Path], others: Sequence[Path], cc: str) -> Path:
+    """pgo_profile's, when it is not without one; UnusableProfile if it
+    cannot be used. A profile of an older LLVM is read by a later one, and
+    said aloud."""
+    major = clang_major(cc)
+    if major is None:
+        raise UnusableProfile(f"cannot tell which clang {cc} is")
+    explicit = getattr(sln, "port_pgo_profile", None)
+    if explicit:
+        profile = Path(explicit)
+        warning = f"{profile} does not say which LLVM recorded it"
+    else:
+        if major < PROFILE_LLVM_MAJOR:
+            raise UnusableProfile(f"{cc} is clang {major}; the profiles in {PGO_DIR.as_posix()} need clang "
+                                  f"{PROFILE_LLVM_MAJOR} or later")
+        training = pgo_mode(sln) == "train" and own is not None
+        found = [own] if training else [path for path in ([own] if own else []) + list(others) if path.is_file()]
+        if not found:
+            raise UnusableProfile(f"no profile in {PGO_DIR.as_posix()}")
+        profile = found[0]
+        if training and not profile.is_file():
+            return profile
+        warning = "" if training else f"{profile.as_posix()} was recorded with LLVM {PROFILE_LLVM_MAJOR}"
+    error = profile_error(profile, cc)
+    if error:
+        raise UnusableProfile(f"{cc} (clang {major}) cannot use {profile.as_posix()}: {error}")
+    if warning and major != PROFILE_LLVM_MAJOR:
+        print(f"WARNING: {warning}, and {cc} is clang {major}: functions it counts differently are optimised "
+              "without the profile", file=sys.stderr)
+    return profile
+
+
+def quote_argument(text: str) -> str:
+    """text as one argument of a ninja command"""
+    return (subprocess.list2cmdline([text]) if os.name == "nt" else shlex.quote(text)).replace("$", "$$")
+
+
+def pgo_profile(n: Writer, sln: Any, platform: str, own: Optional[Path], others: Sequence[Path],
+                cc: Optional[str], no_cc: str = "no clang found") -> Optional[Path]:
     """The profile a native build is optimised with: --pgo-profile's; with
     --pgo=train, the build's own profile (trained if it is missing);
     otherwise the first committed profile there is, its own first. None with
-    --pgo=off, or when cc is too old to read the profiles."""
-    explicit = getattr(sln, "port_pgo_profile", None)
-    if explicit:
-        return explicit
-    mode = pgo_mode(sln)
-    if mode == "off":
+    --pgo=off.
+
+    When there is none that cc can use, a debug build goes without and says
+    so. A release build, or one that was given its profile, must not: it gets
+    a file that ninja cannot make, and stops there, saying why, before it
+    compiles anything. (Not configure.py: it writes every platform's build,
+    and the others' compilers may not be there or not be new enough.)"""
+    if pgo_mode(sln) == "off" and not getattr(sln, "port_pgo_profile", None):
         return None
-    major = clang_major(cc)
-    if major is not None and major < PROFILE_LLVM_MAJOR:
-        print(f"{cc} is clang {major}; the profiles in {PGO_DIR} need clang {PROFILE_LLVM_MAJOR}: "
-              "building without profile-guided optimisation", file=sys.stderr)
-        return None
-    if mode == "train" and own is not None:
-        return own
-    for profile in ([own] if own else []) + list(others):
-        if profile.is_file():
-            return profile
-    return None
+    try:
+        if cc is None:
+            raise UnusableProfile(no_cc)
+        return usable_profile(sln, own, others, cc)
+    except UnusableProfile as reason:
+        if not getattr(sln, "port_release", False) and not getattr(sln, "port_pgo_profile", None):
+            print(f"{platform}: {reason}: building without profile-guided optimisation", file=sys.stderr)
+            return None
+        text = (f"{platform}: no usable profile for profile-guided optimisation: {reason}. "
+                "configure.py --pgo=off builds without it.")
+        refused = Path(sln.build_dir) / platform / "no-usable-profile"
+        n.rule(
+            name=f"{platform}_no_profile",
+            command=f'$python -c "import sys; sys.exit(sys.argv[1])" {quote_argument(text)}',
+            description=f"{platform.upper()} PROFILE",
+        )
+        n.build(outputs=refused, rule=f"{platform}_no_profile")
+        return refused
 
 
 def profile_use_flags(profile: Any) -> List[str]:
@@ -730,7 +803,7 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
     # --pgo=train one that an instrumented build records while playing
     # (tools/pgo_train.py). A profile is trained once: code changed since
     # simply goes without, and deleting it trains a new one.
-    profile = pgo_profile(sln, LINUX_PROFILE, [], cc)
+    profile = pgo_profile(n, sln, "linux", LINUX_PROFILE, [], cc)
     if pgo_mode(sln) == "train" and profile == LINUX_PROFILE:
         instrumented = build_dir / "pgo-generate" / "opence"
         emit(build_dir / "pgo-generate" / "obj", instrumented, ["-fprofile-generate"], ["-fprofile-generate"], [])

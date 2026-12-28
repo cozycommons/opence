@@ -240,7 +240,7 @@ python configure.py --release
 ninja windows
 ```
 
-Use `ninja linux`, `ninja android_apk` or `ninja web` for the other platforms. Add `--portable` when configuring native builds intended for other computers. The Xbox SDK is not required.
+Use `ninja linux`, `ninja android_apk` or `ninja web` for the other platforms. Add `--portable` when configuring native builds intended for other computers. The Xbox SDK is not required. A release build is optimised with the recorded profiles in `pgo/`, which need clang 22 or later (for the web, Emscripten's own); with an older one it stops and says so, and `--pgo=off` builds without them.
 
 Start with the [code reader's guide](docs/reading/README.md), [repository requirements](AGENTS.md) and [coding standards](CODINGSTANDARDS.md). Platform guides cover build options; the repository requirements list the regression checks.
 

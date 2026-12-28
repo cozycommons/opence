@@ -144,23 +144,20 @@ def find_emcc(sln: Any) -> Optional[str]:
     return None
 
 
-def web_profile(sln: Any, emcc: str) -> Optional[Path]:
+def web_profile(n: Writer, sln: Any, emcc: str) -> Optional[Path]:
     """The recorded profile this build is optimised with (linux_build.py's
-    pgo_profile), or None. What must be new enough to read it is
-    Emscripten's own clang: emcc --version tells Emscripten's version, not
-    its clang's. One that is not found has no llvm-profdata to go with it
-    either, which web_build_support.py needs."""
-    clang: Optional[str] = emcc
-    if pgo_mode(sln) != "off" and not getattr(sln, "port_pgo_profile", None):
+    pgo_profile), or None. What must be able to read it is Emscripten's own
+    clang: emcc --version tells Emscripten's version, not its clang's. One
+    that is not found has no llvm-profdata to go with it either, which
+    web_build_support.py needs."""
+    clang: Optional[str] = None
+    if pgo_mode(sln) != "off" or getattr(sln, "port_pgo_profile", None):
         try:
             clang = shutil.which("clang", path=llvm_root(emcc))
         except (OSError, subprocess.CalledProcessError):
-            clang = None
-        if not clang:
-            print(f"no clang found for {emcc} (em-config LLVM_ROOT): the web build goes without "
-                  "profile-guided optimisation", file=sys.stderr)
-            return None
-    return pgo_profile(sln, LINUX_PROFILE if pgo_mode(sln) == "train" else None, [LINUX_PROFILE], clang)
+            pass
+    return pgo_profile(n, sln, "web", LINUX_PROFILE if pgo_mode(sln) == "train" else None, [LINUX_PROFILE], clang,
+                       f"no clang found for {emcc} (em-config LLVM_ROOT)")
 
 
 def site_sources() -> List[Path]:
@@ -220,7 +217,7 @@ def generate_web_build(n: Writer, sln: Any) -> None:
     # functions that differ, or that its training never ran
     # (web_build_support.py), simply go without. It changes which code is
     # inlined and how it is laid out, not what it computes.
-    recorded = web_profile(sln, emcc)
+    recorded = web_profile(n, sln, emcc)
     profile = build_dir / "halo_web.profdata" if recorded else None
     if profile:
         n.rule(

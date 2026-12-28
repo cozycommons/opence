@@ -258,7 +258,8 @@ jobs:
       - name: Release
         env:
           HALO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        run: python3 tools/ci_build.py android release
+        # (--pgo=off: the runner's clang is 18, and the profiles need 22)
+        run: python3 tools/ci_build.py android release --pgo=off
 
       # the touch controls' layout and gyroscope maths (the runner's JDK)
       - name: Test the touch layout and MCC importer
@@ -326,7 +327,8 @@ jobs:
         run: python tools/ci_build.py windows debug
 
       - name: Release
-        run: python tools/ci_build.py windows release
+        # (--pgo=off: the runner's clang is 20, and the profiles need 22)
+        run: python tools/ci_build.py windows release --pgo=off
 
       - name: Test MCC model geometry
         shell: pwsh

@@ -485,7 +485,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
     # one that an instrumented build records while playing
     # (tools/pgo_train.py). A profile is trained once: code changed since
     # simply goes without, and deleting it trains a new one.
-    profile = pgo_profile(sln, WINDOWS_PROFILE, [LINUX_PROFILE], cc)
+    profile = pgo_profile(n, sln, "windows", WINDOWS_PROFILE, [LINUX_PROFILE], cc)
     if pgo_mode(sln) == "train" and profile == WINDOWS_PROFILE:
         release = clang_release(cc)
         if not release:
