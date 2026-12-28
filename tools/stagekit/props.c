@@ -9,6 +9,8 @@ and places them in the scenario. Each value says where it comes from
 /* ---------- headers */
 
 #include "stagekit.h"
+#include "items/equipment.h"
+#include "items/equipment_definitions.h"
 
 /* ---------- constants */
 
@@ -217,6 +219,70 @@ void prop_obstacle(
 	cache_reference(&palette->reference, scenery_handle);
 	placement = cache_block_add(&stage->scenario->scenery, sizeof(*placement));
 	placement->object.palette_entry_index = (short)(stage->scenario->scenery_palette.count - 1);
+	placement->object.name_index = NONE;
+	placement->object.position = *position;
+}
+
+/* the model of equipment: one that draws nothing, with the marker an item lies on (items.c) */
+static long equipment_model(
+	void)
+{
+	struct model *render;
+	struct model_node *root;
+	struct model_region *region;
+	struct model_marker *marker;
+	struct model_marker_instance *instance;
+	void *data;
+	long handle = cache_tag_new(FOURCC('m', 'o', 'd', '2'), NONE, NONE, "stagekit\\equipment", sizeof(struct model),
+		&data);
+
+	render = data;
+	root = cache_block(&render->nodes, 1, sizeof(*root));
+	strcpy(root->name, "root");
+	root->next_sibling_node_index = root->first_child_node_index = root->parent_node_index = NONE;
+	root->default_rotation.w = 1.f;
+	root->runtime_default_inverse_matrix.scale = 1.f;
+	root->runtime_default_inverse_matrix.forward.i = 1.f;
+	root->runtime_default_inverse_matrix.left.j = 1.f;
+	root->runtime_default_inverse_matrix.up.k = 1.f;
+	region = cache_block(&render->regions, 1, sizeof(*region));
+	strcpy(region->name, "box");
+	strcpy(((struct model_region_permutation *)cache_block(&region->permutations, 1,
+		sizeof(struct model_region_permutation)))->name, "default");
+	cache_block(&render->geometries, 1, sizeof(struct model_geometry));
+	marker = cache_block(&render->markers, 1, sizeof(*marker));
+	strcpy(marker->name, "ground point");
+	instance = cache_block(&marker->instances, 1, sizeof(*instance));
+	/* (StageKit's own: a little under its middle, as a box that high stands) */
+	instance->translation.z = -0.06f;
+	instance->rotation.w = 1.f;
+	return handle;
+}
+
+void prop_equipment(
+	struct stage *stage,
+	real_point3d const *position)
+{
+	struct scenario_equipment_datum *placement;
+
+	if (!stage->scenario->equipment_palette.count)
+	{
+		struct equipment_definition *equipment;
+		struct scenario_object_palette_entry *palette;
+		void *data;
+		long handle = cache_tag_new(EQUIPMENT_DEFINITION_TAG, FOURCC('i', 't', 'e', 'm'), FOURCC('o', 'b', 'j', 'e'),
+			"stagekit\\equipment", sizeof(struct equipment_definition), &data);
+
+		equipment = data;
+		equipment->object.type = _object_type_equipment;
+		equipment->object.bounding_radius = 0.2f;
+		cache_reference(&equipment->object.model, equipment_model());
+		equipment->equipment.powerup_type = _equipment_powerup_none;
+		palette = cache_block_add(&stage->scenario->equipment_palette, sizeof(*palette));
+		cache_reference(&palette->reference, handle);
+	}
+	placement = cache_block_add(&stage->scenario->equipment, sizeof(*placement));
+	placement->object.palette_entry_index = 0;
 	placement->object.name_index = NONE;
 	placement->object.position = *position;
 }

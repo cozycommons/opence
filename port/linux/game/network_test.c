@@ -343,6 +343,7 @@ the same input that log the same have played the same, to the last bit
 static void network_test_log_objects(
 	void)
 {
+	long const padding = (long)&((struct object_datum *)NULL)->object.location.cluster_index + (long)sizeof(short);
 	unsigned long hash = 0x811C9DC5UL;
 	long count = 0;
 	long index;
@@ -359,7 +360,13 @@ static void network_test_log_objects(
 		hash = (hash ^ (unsigned long)index) * 0x01000193UL;
 		/* (FNV-1a) */
 		for (offset = 0; offset < header->data_size; offset++)
+		{
+			/* (not the two bytes after the location's cluster, which nothing
+			reads: what the stack held where the location was made) */
+			if (offset >= padding && offset < padding + (long)sizeof(short))
+				continue;
 			hash = (hash ^ state[offset]) * 0x01000193UL;
+		}
 	}
 	platform_log("network test: objects at tick %ld: %ld %08lx", game_time_get(), count, hash);
 }

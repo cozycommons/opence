@@ -121,6 +121,10 @@ long prop_empty_model(void);
 void prop_obstacle(struct stage *stage, char const *name, real_rectangle3d const *bounds,
 	real_point3d const *position);
 
+/* a piece of equipment no unit takes (a powerup of no type) dropped at position:
+it falls, comes to rest on what is under it and lies there */
+void prop_equipment(struct stage *stage, real_point3d const *position);
+
 /* a platform (bounds in its own space) at position that rises rise in seconds
 when its position is set to 1 (device_set_position <name> 1) and comes down
 when set to 0, as the game's lifts do; elevator: what stands on it rides it */
