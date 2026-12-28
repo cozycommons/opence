@@ -126,6 +126,7 @@ index and tag, since the map placed them at the same index everywhere.
 #include "coop_spectate.h"
 #include "coop_sound_sync.h"
 #include "network_coop.h"
+#include "tick_catch_up.h"
 #include "vehicle_riding.h"
 #include "network_distributed.h"
 #include "../src/server_events.h" /* port: port/linux/src/server_events.c */
@@ -3458,7 +3459,11 @@ void network_coop_reverted(
 	ticks = now - game_time_get();
 	if (ticks > 0)
 	{
+		/* (the ticks owed from a stall are still the clock's) */
+		long owed = tick_catch_up_owed();
+
 		game_time_set_distributed(now);
+		tick_catch_up_owe(owed);
 		update_queues_reset_and_fill_with_lies();
 		game_state_port_restamp_revert_time();
 		hs_runtime_port_shift_sleep_times(ticks);
