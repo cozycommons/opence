@@ -30,6 +30,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { click, persistentContext } from './test_browser.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -76,10 +77,9 @@ function side(name) {
 }
 
 async function browser(name) {
-  const context = await chromium.launchPersistentContext(path.join(work, 'profile-' + name), {
+  const { context, page } = await persistentContext(chromium, path.join(work, 'profile-' + name), {
     headless: true, viewport: { width: 800, height: 450 },
   });
-  const page = context.pages()[0] || await context.newPage();
   // Local browser checks must not wait for the public analytics service.
   await page.route('https://nexus.mrbruh.com/**', (route) =>
     route.fulfill({ contentType: 'text/javascript', body: '', headers: { 'Access-Control-Allow-Origin': '*' } }));
@@ -96,7 +96,7 @@ async function browser(name) {
 async function play(game, query) {
   await game.page.goto(`${pageUrl}?${query}&${settings}`);
   await game.page.waitForFunction(() => !document.querySelector('#play').disabled, null, { timeout: 60000 });
-  await game.page.click('#play');
+  await click(game.page, '#play');
 }
 
 function native(name, test, extra = {}) {

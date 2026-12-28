@@ -27,6 +27,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { newContext } from './test_browser.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -105,9 +106,8 @@ var Module={print:line=>result.output.push(String(line)),printErr:line=>result.e
   // (PICTURES_CHROMIUM_FLAGS: other flags, for a machine that needs them)
   browser = await chromium.launch({ headless: true, args: (process.env.PICTURES_CHROMIUM_FLAGS ||
     '--use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist --disable-gpu-watchdog').split(/\s+/).filter(Boolean) });
-  const context = await browser.newContext();
-  // (a script every page runs first, if the machine has one for its test browsers)
-  if (process.env.TEST_BROWSER_INIT_SCRIPT) await context.addInitScript({ path: process.env.TEST_BROWSER_INIT_SCRIPT });
+  // (with the script every page runs first, if the machine has one for its test browsers)
+  const context = await newContext(browser);
 
   for (const [index, variant] of variants.entries()) {
     const page = await context.newPage();
