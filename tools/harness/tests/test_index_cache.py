@@ -1,8 +1,11 @@
-"""The web build keeps the index arrays that stay, not the ones the game makes again each frame.
+"""The web build keeps the index arrays that stay, and uploads the ones the game makes again each frame once a frame.
 
 Every pass of a frame draws the structure's visible triangles again, the same within the frame. Kept for that, they were
 written into the buffers a frame late and filled them; the models' arrays were forgotten with them every time. And two
-arrays that began at the same slot took it from each other at every draw: neither was ever kept.
+arrays that began at the same slot took it from each other at every draw: neither was ever kept. Not kept, each pass
+uploaded the same indices again.
+
+The draws are D3DDevice_DrawIndexedVertices's own, into a GL that checks what each one reads.
 """
 import sys
 from pathlib import Path
@@ -12,11 +15,11 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from harness import CHECK_FAILED, build, constant, function, mutated, read, run
 
-CASES = ["still", "moving", "stops-moving", "flicker", "same-slot"]
+CASES = ["still", "moving", "stops-moving", "flicker", "same-slot", "held-back", "no-memory", "memory-runs-out"]
 
 
 def code():
-    """the index ranges and the kept arrays, each from its constants to its last function"""
+    """the index ranges, the draws' buffers, the kept arrays and the draw"""
     renderer = read("port/linux/src/d3d8_gl.c")
 
     def region(first, last):
@@ -24,14 +27,17 @@ def code():
         return renderer[renderer.index(first):renderer.index(end) + len(end)]
 
     return "\n".join([
-        f"#define STREAM_BUFFER_RING {constant(renderer, 'STREAM_BUFFER_RING')}",
         region("#define INDEX_RANGE_SLOTS", "index_extent"),
+        region("#define WEB_CHUNK_VERTEX_SHIFT", "web_chunks_begin_frame"),
+        function(renderer, "index_upload"),
         region("#define INDEX_CACHE_PAGE_SIZE", "index_cache_get"),
+        function(renderer, "D3DDevice_DrawIndexedVertices"),
     ])
 
 
 def case(text, name):
-    return run(build("index_cache", (("under_test.inc", text),)), name)
+    ring = f"#define STREAM_BUFFER_RING {constant(read('port/linux/src/d3d8_gl.c'), 'STREAM_BUFFER_RING')}\n"
+    return run(build("index_cache", (("constants.inc", ring), ("under_test.inc", text))), name)
 
 
 @pytest.mark.parametrize("name", CASES)
@@ -59,3 +65,32 @@ def test_arrays_of_one_slot_took_it_from_each_other():
     old = mutated(code(), "index_cache_replace_first(candidate, oldest))", "candidate->kept < oldest->kept)")
     status, output = case(old, "same-slot")
     assert status == CHECK_FAILED and "arrays of one slot" in output, output
+
+
+def test_each_pass_uploaded_its_indices():
+    """(negative control) the upload not told to the cache, as before: one for each pass"""
+    old = mutated(code(), "\t\t\tindex_cache_uploaded(remembered, device.index_buffer, index_offset);", "\t\t\t;")
+    status, output = case(old, "moving")
+    assert status == CHECK_FAILED and "arrays made again" in output, output
+
+
+def test_an_earlier_frames_upload_is_not_read():
+    """(negative control) its buffer is other draws' by the time the ring comes round to it"""
+    stale = mutated(code(), "if (!entry->uploaded_buffer || entry->uploaded_frame != device.frame)",
+        "if (!entry->uploaded_buffer)")
+    status, output = case(stale, "held-back")
+    assert status == CHECK_FAILED and "is not the draw's" in output, output
+
+
+def test_the_frames_own_buffer_is_not_read_later():
+    """(negative control) written from its start again when full, it has other draws' indices"""
+    trusting = mutated(code(), "if (buffer == device.index_buffers[device.buffer_ring])", "if (0)")
+    status, output = case(trusting, "no-memory")
+    assert status == CHECK_FAILED and "is not the draw's" in output, output
+
+
+def test_new_indices_forget_the_upload():
+    """(negative control) the upload of the indices the array had before is not the new ones'"""
+    remembering = mutated(code(), "\tentry->uploaded_buffer = 0;", "\t;")
+    status, output = case(remembering, "memory-runs-out")
+    assert status == CHECK_FAILED and "is not the draw's" in output, output

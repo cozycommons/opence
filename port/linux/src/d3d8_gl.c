@@ -8976,6 +8976,12 @@ written into a frame's buffer as the frame begins, when the GPU is done with
 it (STREAM_BUFFER_RING frames on, as for the chunks). Until its frame's
 buffer has it, a draw of it uploads its indices as before.
 
+An array not kept is uploaded once a frame all the same: each pass of the
+frame draws the structure's arrays again, and the first draw's upload is in
+a buffer of its own that nothing writes before the ring comes round to it
+(web_chunk_get), so the frame's later draws of the same indices read it
+there (index_cache_uploaded).
+
 The kept arrays are in pages, a buffer each: a draw from a buffer written
 since its last draw has ANGLE read all of the buffer (web_chunk_get), which
 for one of 8 MB was several milliseconds in every frame that kept an array.
@@ -9008,6 +9014,12 @@ struct index_cache_entry
 	unsigned char changes;
 	unsigned long copied_frame;
 	unsigned long drawn_frame;
+	/* the buffer a draw of the frame uploaded_frame uploaded the copy's
+	indices to, rebased, and their offset in it (index_cache_uploaded); no
+	buffer: none has since the copy was made */
+	GLuint uploaded_buffer;
+	unsigned long uploaded_offset;
+	unsigned long uploaded_frame;
 };
 
 static struct
@@ -9089,16 +9101,41 @@ static BOOL index_cache_replace_first(const struct index_cache_entry *candidate,
 	return candidate->kept != index_cache.epoch && other->kept == index_cache.epoch;
 }
 
-/* this frame's buffer with the rebased indices kept for the array, their
-offset in it and their extent; FALSE if it is not kept (yet) or not yet in this
-frame's buffer */
+/* the draw uploaded the entry's indices, rebased, to the buffer at offset.
+(Not the frame's own buffer, which web_chunk_get gives when there is no memory
+for another: the next draw writes that one from its start again.) */
+static void index_cache_uploaded(struct index_cache_entry *entry, GLuint buffer, unsigned long offset)
+{
+	if (buffer == device.index_buffers[device.buffer_ring])
+		return;
+	entry->uploaded_buffer = buffer;
+	entry->uploaded_offset = offset;
+	entry->uploaded_frame = device.frame;
+}
+
+/* where a draw earlier in this frame uploaded the entry's indices, if one did */
+static BOOL index_cache_uploaded_get(const struct index_cache_entry *entry, GLuint *buffer, unsigned long *offset)
+{
+	if (!entry->uploaded_buffer || entry->uploaded_frame != device.frame)
+		return FALSE;
+	*buffer = entry->uploaded_buffer;
+	*offset = entry->uploaded_offset;
+	return TRUE;
+}
+
+/* a buffer with the array's rebased indices, their offset in it and their
+extent: this frame's buffer of the kept arrays, or the one an earlier draw of
+this frame uploaded them to. FALSE if there is none: the draw uploads them,
+and tells index_cache_uploaded so with the entry given, if one is (the extent
+is then known too) */
 static BOOL index_cache_get(const WORD *indices, unsigned long count, unsigned long *minimum, unsigned long *maximum,
-	GLuint *buffer, unsigned long *offset)
+	GLuint *buffer, unsigned long *offset, struct index_cache_entry **remembered)
 {
 	unsigned long slot = (((unsigned long)indices >> 1) ^ (count * 2654435761UL)) % INDEX_CACHE_SLOTS;
 	unsigned long probe, size = count * sizeof(WORD);
 	struct index_cache_entry *entry = NULL, *oldest = NULL;
 
+	*remembered = NULL;
 	index_cache_begin_frame();
 	if (size > INDEX_CACHE_PAGE_SIZE)
 		return FALSE;
@@ -9118,12 +9155,13 @@ static BOOL index_cache_get(const WORD *indices, unsigned long count, unsigned l
 		entry->drawn_frame = device.frame;
 	if (entry && entry->copy && !memcmp(entry->copy, indices, size))
 	{
+		*remembered = entry;
+		*minimum = entry->minimum;
+		*maximum = entry->maximum;
 		if (entry->kept == index_cache.epoch)
 		{
 			if (!(entry->written & (1u << device.buffer_ring)))
-				return FALSE;
-			*minimum = entry->minimum;
-			*maximum = entry->maximum;
+				return index_cache_uploaded_get(entry, buffer, offset);
 			*buffer = index_cache.buffers[device.buffer_ring][entry->offset / INDEX_CACHE_PAGE_SIZE];
 			*offset = entry->offset % INDEX_CACHE_PAGE_SIZE;
 			return TRUE;
@@ -9131,7 +9169,7 @@ static BOOL index_cache_get(const WORD *indices, unsigned long count, unsigned l
 		/* the same for long enough: kept from now on, in the frames'
 		buffers as each of them begins (index_cache_begin_frame) */
 		if (device.frame - entry->copied_frame < (1UL << entry->changes))
-			return FALSE;
+			return index_cache_uploaded_get(entry, buffer, offset);
 		if (index_cache.used % INDEX_CACHE_PAGE_SIZE + size > INDEX_CACHE_PAGE_SIZE)
 			index_cache.used += INDEX_CACHE_PAGE_SIZE - index_cache.used % INDEX_CACHE_PAGE_SIZE;
 		if (index_cache.used + size > INDEX_CACHE_SIZE)
@@ -9141,13 +9179,13 @@ static BOOL index_cache_get(const WORD *indices, unsigned long count, unsigned l
 			index_cache.pending_count = 0;
 		}
 		if (index_cache.pending_count == INDEX_CACHE_SLOTS)
-			return FALSE;
+			return index_cache_uploaded_get(entry, buffer, offset);
 		entry->offset = index_cache.used;
 		entry->kept = index_cache.epoch;
 		entry->written = 0;
 		index_cache.used += (size + 15) & ~15UL;
 		index_cache.pending[index_cache.pending_count++] = entry;
-		return FALSE;
+		return index_cache_uploaded_get(entry, buffer, offset);
 	}
 	/* seen for the first time, or changed: remembered */
 	if (!entry)
@@ -9177,9 +9215,12 @@ static BOOL index_cache_get(const WORD *indices, unsigned long count, unsigned l
 	entry->kept = 0;
 	entry->copied_frame = device.frame;
 	entry->drawn_frame = device.frame;
+	/* (what was uploaded is not these indices) */
+	entry->uploaded_buffer = 0;
 	index_extent(indices, count, 0, FALSE, minimum, maximum);
 	entry->minimum = (WORD)*minimum;
 	entry->maximum = (WORD)*maximum;
+	*remembered = entry;
 	return FALSE;
 }
 #endif
@@ -9191,6 +9232,9 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 	const WORD *source = index_data;
 	GLuint index_buffer = 0;
 	BOOL mirrored;
+#ifdef HALO_WEB
+	struct index_cache_entry *remembered = NULL;
+#endif
 
 	if (!vertex_count || !index_data || !prepare_draw(FALSE))
 		return;
@@ -9211,7 +9255,7 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 #endif
 #ifdef HALO_WEB
 	if (!mirrored && primitive_type != D3DPT_QUADLIST &&
-		index_cache_get(index_data, vertex_count, &minimum, &maximum, &index_buffer, &index_offset))
+		index_cache_get(index_data, vertex_count, &minimum, &maximum, &index_buffer, &index_offset, &remembered))
 	{
 		trace_draw("indexed", primitive_type, vertex_count, NULL);
 		setup_streams(device.base_vertex_index + minimum, maximum - minimum + 1);
@@ -9219,6 +9263,8 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 		glDrawElements(primitive_mode(primitive_type), (GLsizei)vertex_count, GL_UNSIGNED_SHORT, (const void *)index_offset);
 		return;
 	}
+	/* (the cache has the extent of the array it remembers) */
+	if (!remembered)
 #endif
 	index_extent(index_data, vertex_count, generation, mirrored, &minimum, &maximum);
 	trace_draw("indexed", primitive_type, vertex_count, NULL);
@@ -9254,8 +9300,12 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 		}
 		for (index = 0; index < count; index++)
 			rebased[index] = (WORD)(source[index] - minimum);
-		glDrawElements(primitive_mode(primitive_type), (GLsizei)count, GL_UNSIGNED_SHORT,
-			(const void *)index_upload(rebased, count * sizeof(WORD)));
+		index_offset = index_upload(rebased, count * sizeof(WORD));
+#ifdef HALO_WEB
+		if (remembered)
+			index_cache_uploaded(remembered, device.index_buffer, index_offset);
+#endif
+		glDrawElements(primitive_mode(primitive_type), (GLsizei)count, GL_UNSIGNED_SHORT, (const void *)index_offset);
 		free(rebased);
 		free(indices);
 		return;

@@ -1,28 +1,69 @@
-/* The web build's kept index arrays (d3d8_gl.c: index_cache_get, index_cache_begin_frame, index_cache_write) against a GL
-that keeps each buffer's bytes, drawn as D3DDevice_DrawIndexedVertices draws: a draw from the buffers must read the
-indices it was given, less their smallest; arrays that stay are kept, and arrays made again each frame take no room. */
+/* The web build's indexed draws (d3d8_gl.c: D3DDevice_DrawIndexedVertices, the kept index arrays, index_upload and the
+buffers it writes) against a GL that keeps each buffer's bytes. Every draw must read the indices it was given, less
+their smallest, with the streams set up from that smallest vertex on; arrays that stay are kept, arrays made again each
+frame take no room among the kept, and are uploaded once a frame, not once for each pass. */
 #include "harness.h"
+
+#define HALO_GLES
+#define HALO_WEB
+#define WINAPI
+#define CONST const
 
 typedef unsigned short WORD;
 typedef unsigned int GLuint;
 typedef unsigned int GLenum;
+typedef unsigned int UINT;
+typedef int GLint;
 typedef int GLsizei;
+typedef long GLsizeiptr;
 typedef int BOOL;
+typedef int D3DPRIMITIVETYPE;
+
+enum { D3DPT_TRIANGLELIST = 5, D3DPT_QUADLIST = 8 };
 
 #define GL_ELEMENT_ARRAY_BUFFER 1
-#define GL_STATIC_DRAW 2
+#define GL_ARRAY_BUFFER 2
+#define GL_STATIC_DRAW 3
+#define GL_STREAM_DRAW 4
+#define GL_UNSIGNED_SHORT 5
+#define GL_TRIANGLES 6
+/* (the frame's own buffer, which only a draw without memory for another is given) */
+#define INDEX_BUFFER_SIZE (64 * 1024)
+#define STREAM_BUFFER_SIZE (64 * 1024)
 
-enum { GL_BUFFERS = 1024 };
+#include "constants.inc"
 
-static struct { unsigned long frame, buffer_ring; } device;
-static struct { unsigned char *bytes; unsigned long size; } gl_buffers[GL_BUFFERS];
+enum { GL_BUFFERS = 8192, BASE_VERTEX = 1000 };
+
+static struct
+{
+	unsigned long frame, buffer_ring, draw_serial, index_serial, index_offset, index_capacity, stream_capacity;
+	unsigned long base_vertex_index;
+	GLuint index_buffer, index_buffers[STREAM_BUFFER_RING], stream_buffers[STREAM_BUFFER_RING];
+} device;
+static struct { unsigned long streamed_bytes; } stats;
+/* (WebGL has no base vertex) */
+static struct { BOOL base_vertex; } xgpu_capabilities;
+
+static struct { unsigned char *bytes; unsigned long size; BOOL kept; } gl_buffers[GL_BUFFERS];
 static GLuint gl_buffer_count, gl_bound;
-/* what index_cache_write has written into the frames' buffers */
-static unsigned long cache_writes, cache_bytes;
+/* what was written into the kept arrays' buffers, and into the others */
+static unsigned long cache_writes, cache_bytes, uploads;
+/* the draw being made and the streams set up for it, and the draws made from the kept arrays' buffers */
+static const struct array *drawing;
+static unsigned long stream_first, stream_count, kept_draws, draws;
+static BOOL no_memory;
+
+static void *harness_realloc(void *pointer, unsigned long size)
+{
+	return no_memory ? NULL : realloc(pointer, size);
+}
+
+#define realloc(pointer, size) harness_realloc(pointer, size)
 
 static void glGenBuffers(GLsizei count, GLuint *names)
 {
-	CHECK(count == 1 && gl_buffer_count + 1 < GL_BUFFERS, "one buffer at a time, and no more than the pages");
+	CHECK(count == 1 && gl_buffer_count + 1 < GL_BUFFERS, "one buffer at a time, and no more than a frame's draws need");
 	*names = ++gl_buffer_count;
 }
 
@@ -31,22 +72,79 @@ static void state_element_array_buffer(GLuint buffer)
 	gl_bound = buffer;
 }
 
-static void glBufferData(GLenum target, unsigned long size, const void *data, GLenum usage)
+static void state_array_buffer(GLuint buffer)
 {
-	CHECK(target == GL_ELEMENT_ARRAY_BUFFER && usage == GL_STATIC_DRAW && !data && gl_bound, "a page's storage");
+	(void)buffer;
+}
+
+static void glBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage)
+{
+	CHECK(target == GL_ELEMENT_ARRAY_BUFFER && !data && gl_bound, "an index buffer's storage");
 	free(gl_buffers[gl_bound].bytes);
-	gl_buffers[gl_bound].bytes = malloc(size);
-	gl_buffers[gl_bound].size = size;
-	memset(gl_buffers[gl_bound].bytes, 0xee, size);
+	gl_buffers[gl_bound].bytes = malloc((size_t)size);
+	gl_buffers[gl_bound].size = (unsigned long)size;
+	gl_buffers[gl_bound].kept = usage == GL_STATIC_DRAW;
+	memset(gl_buffers[gl_bound].bytes, 0xee, (size_t)size);
 }
 
 static void host_gl_buffer_write(unsigned int target, unsigned int offset, unsigned int size, const void *data)
 {
 	CHECK(target == GL_ELEMENT_ARRAY_BUFFER && gl_bound && offset + size <= gl_buffers[gl_bound].size,
-		"a write within the page bound");
+		"a write within the buffer bound");
 	memcpy(gl_buffers[gl_bound].bytes + offset, data, size);
-	cache_writes++;
-	cache_bytes += size;
+	if (gl_buffers[gl_bound].kept)
+	{
+		cache_writes++;
+		cache_bytes += size;
+	}
+	else
+		uploads++;
+}
+
+static BOOL prepare_draw(BOOL immediate)
+{
+	(void)immediate;
+	device.draw_serial++;
+	return TRUE;
+}
+
+static BOOL mirror_range(unsigned long address, unsigned long size, GLuint *buffer, unsigned long *offset,
+	unsigned long *generation)
+{
+	(void)address, (void)size, (void)buffer, (void)offset, (void)generation;
+	return FALSE;
+}
+
+static void trace_draw(const char *kind, D3DPRIMITIVETYPE type, unsigned long count, const float *first_vertex)
+{
+	(void)kind, (void)type, (void)count, (void)first_vertex;
+}
+
+static void setup_streams(unsigned long first, unsigned long count)
+{
+	stream_first = first;
+	stream_count = count;
+}
+
+static GLenum primitive_mode(D3DPRIMITIVETYPE type)
+{
+	(void)type;
+	return GL_TRIANGLES;
+}
+
+static WORD *quad_indices(const WORD *indices, unsigned long count, unsigned long *out_count)
+{
+	(void)indices, (void)count, (void)out_count;
+	CHECK(0, "no quads are drawn here");
+	return NULL;
+}
+
+static void glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices);
+
+static void glDrawElementsBaseVertex(GLenum mode, GLsizei count, GLenum type, const void *indices, GLint base_vertex)
+{
+	(void)mode, (void)count, (void)type, (void)indices, (void)base_vertex;
+	CHECK(0, "WebGL has no base vertex");
 }
 
 #include "under_test.inc"
@@ -86,8 +184,17 @@ static void array_new(struct array *array, unsigned long count)
 
 static void scene_new(void)
 {
-	unsigned long index;
+	unsigned long index, ring;
 
+	/* (as gl_initialize makes the frames' own buffers) */
+	for (ring = 0; ring < STREAM_BUFFER_RING; ring++)
+	{
+		glGenBuffers(1, &device.index_buffers[ring]);
+		state_element_array_buffer(device.index_buffers[ring]);
+		glBufferData(GL_ELEMENT_ARRAY_BUFFER, INDEX_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
+	}
+	device.index_buffer = device.index_buffers[0];
+	device.base_vertex_index = BASE_VERTEX;
 	for (index = 0; index < MODELS; index++)
 	{
 		array_new(&models[index], 30 + random_number() % 570);
@@ -97,40 +204,57 @@ static void scene_new(void)
 		array_new(&structure[index], 1500 + random_number() % 1500);
 }
 
-/* one draw, as D3DDevice_DrawIndexedVertices makes it; TRUE if it drew from the kept buffers, and then what it read there
-is what it was given */
-static BOOL draw(const struct array *array)
+/* the draw reads, in the buffer bound, the indices of the array being drawn less their smallest, and its streams begin
+at that smallest vertex */
+static void glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices)
 {
-	unsigned long minimum = 0, maximum = 0, offset = 0, low = 0xffff, high = 0, index;
-	GLuint buffer = 0;
+	unsigned long offset = (unsigned long)indices, low = 0xffff, high = 0, index;
 	const WORD *read;
 
-	if (!index_cache_get(array->indices, array->count, &minimum, &maximum, &buffer, &offset))
-		return FALSE;
-	for (index = 0; index < array->count; index++)
+	CHECK(mode == GL_TRIANGLES && type == GL_UNSIGNED_SHORT && drawing && (unsigned long)count == drawing->count,
+		"a draw of the array's triangles");
+	for (index = 0; index < drawing->count; index++)
 	{
-		if (array->indices[index] < low)
-			low = array->indices[index];
-		if (array->indices[index] > high)
-			high = array->indices[index];
+		if (drawing->indices[index] < low)
+			low = drawing->indices[index];
+		if (drawing->indices[index] > high)
+			high = drawing->indices[index];
 	}
-	CHECK(minimum == low && maximum == high, "a kept array's extent is %lu to %lu, not %lu to %lu", minimum, maximum, low, high);
-	CHECK(buffer && buffer < GL_BUFFERS && offset + array->count * sizeof(WORD) <= gl_buffers[buffer].size,
-		"a kept array lies within its page");
-	read = (const WORD *)(gl_buffers[buffer].bytes + offset);
-	for (index = 0; index < array->count; index++)
-		CHECK(read[index] == (WORD)(array->indices[index] - low), "index %lu of a kept array is not the draw's", index);
-	return TRUE;
+	CHECK(stream_first == BASE_VERTEX + low && stream_count == high - low + 1,
+		"the streams are %lu vertices from %lu, not %lu from %lu", stream_count, stream_first, high - low + 1, BASE_VERTEX + low);
+	CHECK(gl_bound && gl_bound < GL_BUFFERS && offset + drawing->count * sizeof(WORD) <= gl_buffers[gl_bound].size,
+		"the draw reads within the buffer bound");
+	read = (const WORD *)(gl_buffers[gl_bound].bytes + offset);
+	for (index = 0; index < drawing->count; index++)
+		CHECK(read[index] == (WORD)(drawing->indices[index] - low), "index %lu drawn is not the draw's", index);
+	kept_draws += gl_buffers[gl_bound].kept;
+	draws++;
 }
 
+/* one draw; TRUE if it drew from the kept arrays' buffers */
+static BOOL draw(const struct array *array)
+{
+	unsigned long kept_before = kept_draws, draws_before = draws;
+
+	drawing = array;
+	D3DDevice_DrawIndexedVertices(D3DPT_TRIANGLELIST, (UINT)array->count, array->indices);
+	drawing = NULL;
+	CHECK(draws == draws_before + 1, "the array was not drawn once");
+	return kept_draws != kept_before;
+}
+
+/* (as D3DDevice_Swap begins the ring's next frame) */
 static void frame_end(void)
 {
-	device.frame++;
 	device.buffer_ring = (device.buffer_ring + 1) % STREAM_BUFFER_RING;
+	device.index_buffer = device.index_buffers[device.buffer_ring];
+	device.index_offset = 0;
+	web_chunks_begin_frame();
+	device.frame++;
 }
 
 /* a frame's draws: each model twice (a shader of two passes), and the structure's arrays once for each of its passes,
-made again first if the camera moves; the models and the structure's draws that came from the buffers */
+made again first if the camera moves; the models and the structure's draws that came from the kept arrays' buffers */
 static void frame_draw(BOOL moving, unsigned long *model_hits, unsigned long *structure_hits)
 {
 	unsigned long index, pass;
@@ -175,12 +299,19 @@ int main(int argc, char **argv)
 	}
 	CASE("moving")
 	{
-		/* the structure's arrays change each frame: the models' stay kept, and nothing else is written */
+		/* the structure's arrays change each frame: the models' stay kept, nothing else is written among the kept, and
+		each of the structure's arrays is uploaded once a frame for all of its passes */
 		for (frame = 0; frame < 900; frame++)
 		{
+			unsigned long uploads_before = uploads;
+
 			frame_draw(TRUE, &model_hits, &structure_hits);
 			if (frame >= 3)
+			{
 				CHECK(model_hits == MODELS * 2, "frame %lu: only %lu of the models' draws from the buffers", frame, model_hits);
+				CHECK(uploads - uploads_before == STRUCTURE, "frame %lu: %lu uploads for %d arrays made again", frame,
+					uploads - uploads_before, STRUCTURE);
+			}
 			CHECK(!structure_hits, "frame %lu: an array made again was drawn from the buffers", frame);
 		}
 		CHECK(index_cache.epoch == 1, "the kept arrays were forgotten %lu times", index_cache.epoch - 1);
@@ -238,6 +369,82 @@ int main(int argc, char **argv)
 			frame_end();
 		}
 		CHECK(hits == INDEX_CACHE_PROBES, "%lu of %d arrays of one slot drawn from the buffers", hits, INDEX_CACHE_PROBES);
+		return 0;
+	}
+	CASE("held-back")
+	{
+		/* an array that has changed often is not kept for many frames after it settles: every frame of them uploads it
+		once, and no draw reads what an earlier frame uploaded, which other arrays' uploads have taken the place of
+		since (the others are of its size, so that they are given the buffers it was) */
+		enum { OTHERS = 8, COUNT = 2000 };
+		struct array held, others[OTHERS];
+		unsigned long round, index;
+
+		pool_used = 0;
+		array_new(&held, COUNT);
+		for (index = 0; index < OTHERS; index++)
+			array_new(&others[index], COUNT);
+		for (round = 0; round < 8; round++)
+		{
+			array_fill(&held);
+			for (frame = 0; frame < (2UL << round) + STREAM_BUFFER_RING + 1; frame++)
+			{
+				unsigned long uploads_before = uploads;
+
+				draw(&held);
+				for (index = 0; index < OTHERS; index++)
+				{
+					array_fill(&others[index]);
+					draw(&others[index]);
+				}
+				draw(&held);
+				CHECK(uploads - uploads_before <= OTHERS + 1, "round %lu frame %lu: %lu uploads for %d arrays", round, frame,
+					uploads - uploads_before, OTHERS + 1);
+				frame_end();
+			}
+		}
+		return 0;
+	}
+	CASE("no-memory")
+	{
+		/* with no memory for another buffer, every draw writes the frame's own from its start: each pass uploads its
+		indices, as none can be read there later */
+		frame_draw(TRUE, &model_hits, &structure_hits);
+		no_memory = TRUE;
+		for (frame = 0; frame < 4; frame++)
+			frame_draw(TRUE, &model_hits, &structure_hits);
+		return 0;
+	}
+	CASE("memory-runs-out")
+	{
+		/* an array uploaded, then made again and drawn when there is no memory for another buffer: the draw after that
+		reads the new indices, not the ones uploaded first. (Memory is asked for when the buffers of the arrays' size
+		are all taken: another array of that size, made again and drawn until they are.) */
+		enum { COUNT = 2000 };
+		struct array first, other;
+		struct web_chunks *chunks = NULL;
+		int chunk_class;
+
+		pool_used = 0;
+		array_new(&first, COUNT);
+		array_new(&other, COUNT);
+		draw(&first);
+		for (chunk_class = 0; chunk_class < WEB_CHUNK_CLASSES; chunk_class++)
+		{
+			if (web_chunks[1][device.buffer_ring][chunk_class].next)
+				chunks = &web_chunks[1][device.buffer_ring][chunk_class];
+		}
+		CHECK(chunks && chunks->next == 1, "the first draw's indices are in a buffer of their own");
+		while (chunks->next < chunks->capacity)
+		{
+			array_fill(&other);
+			draw(&other);
+		}
+		no_memory = TRUE;
+		array_fill(&first);
+		draw(&first);
+		CHECK(gl_bound == device.index_buffers[device.buffer_ring], "without memory, the draw wrote the frame's own buffer");
+		draw(&first);
 		return 0;
 	}
 	CHECK(0, "unknown case %s", case_name);
