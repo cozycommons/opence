@@ -78,6 +78,18 @@ def code(root=ROOT):
     return "\n".join(parts) + "\n"
 
 
+# deliberate faults (negative controls), here and for the pictures: the code as it is, and with the fault
+FAULTS = {
+    "rebase": ("\t\t\trebased[index] = (WORD)(source[index] - minimum);",
+               "\t\t\trebased[index] = (WORD)(source[index] - minimum + 1);"),
+    "step-back": ("\t\t\t\tstream_offsets[index] -= back * device.streams[index].stride;", "\t\t\t\t;"),
+}
+
+
+def faulty(name, root=ROOT):
+    return mutated(code(root), *FAULTS[name])
+
+
 def case(source, name):
     return run(build("indexed_draws", (("constants.inc", constants()), ("under_test.inc", source))), name)
 
@@ -126,8 +138,7 @@ def test_attributes_started_back_read_the_same_vertices():
 @with_streams_from
 def test_indices_as_they_are_need_the_attributes_stepped_back():
     """(negative control) the attributes left at the smallest index read other vertices"""
-    wrong = mutated(code(), "\t\t\t\tstream_offsets[index] -= back * device.streams[index].stride;", "\t\t\t\t;")
-    status, output = case(wrong, "stepped-back")
+    status, output = case(faulty("step-back"), "stepped-back")
     assert status == CHECK_FAILED and "does not read" in output, output
 
 
@@ -165,12 +176,17 @@ def test_a_later_pass_knows_how_the_indices_were_uploaded():
 
 def test_a_wrong_rebase_is_seen():
     """(negative control) the check sees indices rebased by one too few"""
-    wrong = mutated(code(), "\t\t\trebased[index] = (WORD)(source[index] - minimum);",
-                    "\t\t\trebased[index] = (WORD)(source[index] - minimum + 1);")
-    status, output = case(wrong, "draws")
+    status, output = case(faulty("rebase"), "draws")
     assert status == CHECK_FAILED and "does not read" in output, output
 
 
 if __name__ == "__main__":
-    for name in ["calls"] + (["calls-stable"] if has_the_setting() else []):
-        print(name, calls(name))
+    # write <tree> <directory> [fault]: the includes indexed_draws.c is built with, for port/web/tests/pictures.mjs
+    if len(sys.argv) >= 4 and sys.argv[1] == "write":
+        tree, directory = Path(sys.argv[2]), Path(sys.argv[3])
+        (directory / "constants.inc").write_text(constants(tree), encoding="utf-8")
+        (directory / "under_test.inc").write_text(faulty(sys.argv[4], tree) if len(sys.argv) > 4 else code(tree),
+                                                  encoding="utf-8")
+    else:
+        for name in ["calls"] + (["calls-stable"] if has_the_setting() else []):
+            print(name, calls(name))

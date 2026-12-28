@@ -343,6 +343,19 @@ static void draw_elements_base_vertex(GLenum mode, GLsizei count, GLenum type, c
 
 #define glDrawElementsBaseVertex draw_elements_base_vertex
 
+#ifdef PICTURES
+/* (the browser's, counted: a run of the pictures says whether the vertex arrays' cache filled) */
+static unsigned long pictures_arrays_deleted;
+
+static void pictures_delete_vertex_arrays(GLsizei count, const GLuint *names)
+{
+	pictures_arrays_deleted += (unsigned long)count;
+	glDeleteVertexArrays(count, names);
+}
+
+#define glDeleteVertexArrays pictures_delete_vertex_arrays
+#endif
+
 /* the mirror of the game's memory: two buffers of vertices, a segment of the memory each, written when the scenes'
 vertices are made (they do not change). A range that lies in both segments is in neither buffer, as in the renderer. */
 enum { SEGMENT_BYTES = 1 << 20, SEGMENTS = 2, OTHER_BYTES = 2 << 20 };
@@ -667,7 +680,7 @@ static void draw_triangles(unsigned long start, unsigned long count)
 
 /* ---------- the world */
 
-enum { MODELS = 40, STRUCTURE = 24, STRUCTURE_INDICES = 1500, PICTURE_SIZE = 256 };
+enum { MODELS = 40, STRUCTURE = 24, STRUCTURE_INDICES = 1500, PICTURE_SIZE = 256, PICTURE_FRAMES = 420 };
 
 static struct array models[MODELS], structure[STRUCTURE], high;
 
@@ -889,15 +902,23 @@ int main(int argc, char **argv)
 	unsigned long frame;
 
 #ifdef PICTURES
+	/* long enough for the caches to fill: the vertex arrays', and the kept index arrays' */
+	unsigned long most_deleted = 0;
+
 	(void)case_name;
 	setting_stable = PICTURES_STABLE;
 	world_new();
-	for (frame = 0; frame < 240; frame++)
+	for (frame = 0; frame < PICTURE_FRAMES; frame++)
 	{
+		unsigned long deleted_before = pictures_arrays_deleted;
+
 		frame_draw(frame, frame_moves(frame));
 		picture_report(frame);
+		if (pictures_arrays_deleted - deleted_before > most_deleted)
+			most_deleted = pictures_arrays_deleted - deleted_before;
 	}
-	printf("pictures done\n");
+	printf("pictures done: %d frames, vertex arrays deleted %lu, most in a frame %lu, kept index arrays forgotten %lu times\n",
+		PICTURE_FRAMES, pictures_arrays_deleted, most_deleted, index_cache.epoch - 1);
 	return 0;
 #else
 	world_new();

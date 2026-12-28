@@ -250,10 +250,20 @@ node port/web/tests/map_import.mjs chromium firefox  # real manual import worker
 node port/web/tests/mcc_storage.mjs chromium firefox # real WasmFS MCC staging, synthetic bytes (needs emcc)
 python -m pytest -q tools/test_web_build.py  # the build's graph, version.json, the sockets, the menus
 node port/web/tests/smoke.mjs dist/halo-web-release  # the site in a headless Chromium (Playwright)
+node port/web/tests/pictures.mjs <revision>   # the draw path's pictures against another revision's (needs emcc)
 node port/web/tests/rooms.mjs dist/halo-web-release  # two browsers in a room (and mosquitto)
 node port/web/tests/webrtc_native.mjs chromium firefox  # the native builds' WebRTC with browsers
 node port/web/tests/internet.mjs build/web/site <maps folder>  # internet play with the Linux build
 ```
+
+The pictures test builds `tools/harness/tests/indexed_draws.c` for a browser three
+ways: with the draw path's functions (`port/linux/src/d3d8_gl.c`, from a Direct3D
+draw to the GL) as the revision named has them, as this tree has them, and as
+this tree has them with `debug.gpu_stable_vertex_arrays` on. A headless Chromium
+with software graphics draws the same scenes with each, and every frame's pixels
+must be equal; two builds with a deliberate fault must differ. It compares the
+draw path alone, with shaders of its own: the game's pictures need the game's
+data, which no test here has.
 
 The smoke, rooms and internet browser tests answer the optional public
 analytics script with empty JavaScript. Their local page checks therefore
