@@ -380,6 +380,19 @@ boolean game_time_held(
 	return client && !network_game_client_server_has_started_game(client);
 }
 
+/* port: whether this machine hosts a network game that is not being played:
+its lobby, the wait for the machines that load, or after the game */
+static boolean game_time_host_not_playing(
+	void)
+{
+	struct network_game_server *server;
+
+	if (game_connection() != _game_connection_network_server)
+		return FALSE;
+	server = global_network_game_server_get();
+	return !server || !network_game_server_playing(server);
+}
+
 /* port: whether the main menu's scene is what ticks. It runs on this
 machine's clock and takes no player input: a tick waits for the players'
 input, an action for each, and the menus change who the local players are
@@ -517,6 +530,11 @@ void game_time_update(
 			match_assert("c:\\halo\\SOURCE\\game\\game_time.c", 306,
 				game_time_globals->leftover_dt>=0.f && game_time_globals->leftover_dt<100.f);
 
+			/* port: a host's ticks run in its game only: while the others load,
+			and after the game, network_game_server_update_ticks runs none, and
+			those owed would all run once a game does (tick_catch_up.c) */
+			if (game_time_host_not_playing())
+				tick_catch_up_reset();
 			/* port: (or some owed from a stall: tick_catch_up.c) */
 			if (ticks_elapsed > 0 || tick_catch_up_owed() > 0)
 			{
@@ -547,7 +565,7 @@ void game_time_update(
 				ticks_elapsed = tick_catch_up_frame(ticks_elapsed,
 					(game_connection() == _game_connection_network_client ||
 						game_connection() == _game_connection_network_server) &&
-					!game_time_held() && !game_time_menu_scene());
+					!game_time_held() && !game_time_menu_scene() && !game_time_host_not_playing());
 
 				final_local_time = game_time_globals->local_time + ticks_elapsed;
 				switch (game_connection())

@@ -12,7 +12,8 @@ A network game's ticks after a stall, spread over the next frames
 /* a new map: nothing is owed, and whether this game's ticks are spread */
 void tick_catch_up_begin(boolean spread);
 
-/* the clock is set, or the game over: nothing is owed */
+/* the clock is set, the game over, or a host's not being played: nothing is
+owed */
 void tick_catch_up_reset(void);
 
 /* the ticks that are due and have not run: the clock as it would be without

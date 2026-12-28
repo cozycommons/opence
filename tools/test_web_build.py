@@ -116,16 +116,21 @@ def emscripten(folder, clang):
     return str(tools / "emcc.py")
 
 
-@pytest.mark.parametrize("clang, says", [(21, "is clang 21"), (None, "no clang found")], ids=["too-old", "missing"])
-def test_a_clang_that_cannot_read_the_profile_goes_without(tmp_path, capsys, clang, says):
-    text = graph(release=True, emcc=emscripten(tmp_path, clang))
+NO_CLANG = [(21, "is clang 21"), (None, "no clang found"), ("no em-config", "no clang found")]
+
+
+@pytest.mark.parametrize("clang, says", NO_CLANG, ids=["too-old", "missing", "no-em-config"])
+def test_a_clang_that_cannot_read_the_profile(tmp_path, capsys, clang, says):
+    emcc = str(tmp_path / "emcc") if clang == "no em-config" else emscripten(tmp_path, clang)
+    text = graph(emcc=emcc)
     assert "-fprofile-use" not in text and "web_profile" not in text
     assert says in capsys.readouterr().err
-
-
-def test_without_em_config_the_build_goes_without_the_profile(tmp_path, capsys):
-    assert "web_profile" not in graph(release=True, emcc=str(tmp_path / "emcc"))
-    assert "no clang found" in capsys.readouterr().err
+    # a release build stops there, before it compiles anything
+    text = graph(release=True, emcc=emcc)
+    assert says in text
+    assert "build build/web/no-usable-profile: web_no_profile" in text
+    assert "build build/web/halo_web.profdata: web_profile build/web/no-usable-profile" in text
+    assert re.search(r"^build build/web/obj/source/units/bipeds\.o: web_cc [^\n]* build/web/halo_web\.profdata", text, re.M)
 
 
 def test_the_game_is_optimised_with_the_recorded_profile(tmp_path):
