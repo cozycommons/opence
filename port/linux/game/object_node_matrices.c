@@ -15,8 +15,9 @@ compared here:
   clock (_object_animates_automatically_bit), nor by a function's value (the
   animation graph's object overlays);
 - of a type that adds nothing of its own to the nodes: not units (aiming,
-  a ragdoll), nor devices with an animation graph (their position and power),
-  nor projectiles, which move every tick.
+  a ragdoll), nor projectiles, which move every tick. A device (a door, a
+  lift) with an animation graph adds what its position and power make of it,
+  which are compared too (devices.c, device_preprocess_node_orientations).
 
 The values are compared bit for bit, so the matrices kept are the ones that
 would be computed. A root matrix that is not valid is computed again each
@@ -29,6 +30,7 @@ the matrices that would have been kept are compared with the new ones.
 
 #include "cseries.h"
 #include "cseries/errors.h"
+#include "devices/devices.h"
 #include "math/real_math.h"
 #include "models/model_animation_definitions.h"
 #include "models/model_definitions.h"
@@ -54,6 +56,11 @@ struct object_node_matrices_inputs
 	long animation_graph_index;
 	long animation_index;
 	long animation_frame_index;
+	/* (a device's with an animation graph, else 0; its flags are whether its
+	position is reversed, and others that change as seldom) */
+	real device_position;
+	real device_power;
+	long device_flags;
 };
 
 /* (object_index NONE, or 0 before the first map, which is no object's:
@@ -107,8 +114,7 @@ static boolean object_node_matrices_get_inputs(
 		return FALSE;
 	}
 	if (definition->object.animation_graph.index != NONE &&
-		(TEST_FLAG(_object_mask_device, object->object.type) ||
-			animation_graph_definition_get(definition->object.animation_graph.index)->object_overlays.count > 0))
+		animation_graph_definition_get(definition->object.animation_graph.index)->object_overlays.count > 0)
 	{
 		return FALSE;
 	}
@@ -122,6 +128,17 @@ static boolean object_node_matrices_get_inputs(
 	inputs->animation_graph_index = object->object.animation.animation_graph_index;
 	inputs->animation_index = object->object.animation.state.index;
 	inputs->animation_frame_index = object->object.animation.state.frame_index;
+	inputs->device_position = 0.f;
+	inputs->device_power = 0.f;
+	inputs->device_flags = 0;
+	if (definition->object.animation_graph.index != NONE && TEST_FLAG(_object_mask_device, object->object.type))
+	{
+		struct device_datum const *device = (struct device_datum const *)object;
+
+		inputs->device_position = device->device.position;
+		inputs->device_power = device->device.power;
+		inputs->device_flags = (long)device->device.flags;
+	}
 
 	return TRUE;
 }

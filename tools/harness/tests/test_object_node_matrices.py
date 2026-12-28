@@ -13,8 +13,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from harness import CHECK_FAILED, build, enum_with, mutated, read, run  # noqa: E402
 
 WAYS = ["move", "turn", "roll", "scale", "mirror", "redefine", "animate", "next-frame", "graph", "interpolate",
-        "animate-automatically", "function-value", "device-move", "attach", "detach"]
+        "animate-automatically", "function-value", "device-move", "device-power", "device-reverse",
+        "attach", "detach"]
 CASES = [*WAYS, "still", "replaced", "loaded", "invalid-root", "soak"]
+
+# (the inputs are compared as longs, reals too: the game is compiled so)
+GAME_ALIASING = ("-fno-strict-aliasing",)
 
 # a fault in the code, and the case that must catch it
 NEGATIVE_CONTROLS = {
@@ -36,7 +40,9 @@ NEGATIVE_CONTROLS = {
     "automatic-animation-kept": (("TEST_FLAG(object->object.flags, _object_animates_automatically_bit))", "0)"),
                                  "animate-automatically"),
     "overlays-kept": (("object_overlays.count > 0", "object_overlays.count > 1"), "function-value"),
-    "devices-kept": (("(TEST_FLAG(_object_mask_device, object->object.type) ||", "(0 ||"), "device-move"),
+    "device-position-ignored": (("inputs->device_position = device->device.position;", ""), "device-move"),
+    "device-power-ignored": (("inputs->device_power = device->device.power;", ""), "device-power"),
+    "device-reversal-ignored": (("inputs->device_flags = (long)device->device.flags;", ""), "device-reverse"),
     "attached-kept": (("object->object.parent_object_index != NONE ||", ""), "attach"),
     "not-forgotten": (("DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index)].object_index = NONE;",
                        "DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index)].mirrored += 0;"), "replaced"),
@@ -49,6 +55,7 @@ NEGATIVE_CONTROLS = {
 def under_test(fault=None):
     types, flags = read("source/objects/object_types.h"), read("source/objects/objects.h")
     enums = enum_with(types, "_object_type_biped") + "\n" + enum_with(flags, "_object_mirrored_bit") + "\n"
+    enums += enum_with(read("source/devices/devices.c"), "\t_device_position_reversed_bit") + "\n"
     enums += "enum { MAXIMUM_OBJECTS_PER_MAP = 64, MAXIMUM_NODES_PER_MODEL = 64 };\n"
     enums += "#ifndef MIN\n#define MIN(a, b) ((a) < (b) ? (a) : (b))\n#endif\n"
     enums += "#ifndef MAX\n#define MAX(a, b) ((a) > (b) ? (a) : (b))\n#endif\n#include <stddef.h>\n"
@@ -59,20 +66,20 @@ def under_test(fault=None):
 
 @pytest.mark.parametrize("case", CASES)
 def test_case(case):
-    status, output = run(build("object_node_matrices", under_test()), case)
+    status, output = run(build("object_node_matrices", under_test(), flags=GAME_ALIASING), case)
     assert status == 0, output
 
 
 def test_check_mode(monkeypatch):
     monkeypatch.setenv("HALO_NODE_MATRICES_CHECK", "1")
-    status, output = run(build("object_node_matrices", under_test()), "check-mode")
+    status, output = run(build("object_node_matrices", under_test(), flags=GAME_ALIASING), "check-mode")
     assert status == 0, output
 
 
 @pytest.mark.parametrize("control", NEGATIVE_CONTROLS)
 def test_negative_control(control):
     fault, case = NEGATIVE_CONTROLS[control]
-    status, output = run(build("object_node_matrices", under_test(fault)), case)
+    status, output = run(build("object_node_matrices", under_test(fault), flags=GAME_ALIASING), case)
     assert status == CHECK_FAILED, f"the code with a fault ({control}) passed '{case}': the test cannot see it"
 
 

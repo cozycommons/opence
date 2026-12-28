@@ -39,11 +39,13 @@ struct object_datum
 		real outgoing_function_values[4];
 		struct object_header_block_reference node_orientations, node_matrices;
 	} object;
-	/* (what a device's own procedure reads) */
-	real device_position;
+	/* (what a device's own procedure reads: struct device_datum's, after
+	the object's, as in the game) */
+	struct { unsigned long flags; real power, position; } device;
 	real_matrix4x3 matrices[2];
 	real_orientation orientations[2];
 };
+#define device_datum object_datum
 struct object_definition { struct { struct { long index; } animation_graph; } object; };
 struct animation_graph { struct { long count; } object_overlays; };
 
@@ -99,7 +101,8 @@ static void make_matrices(struct object_datum const *object, real_matrix4x3 matr
 	if (definition->object.animation_graph.index == 1)
 		pose += object->object.outgoing_function_values[0];
 	if (definition->object.animation_graph.index != NONE && TEST_FLAG(_object_mask_device, object->object.type))
-		pose += object->device_position;
+		pose += (TEST_FLAG(object->device.flags, _device_position_reversed_bit) ? 1.f - object->device.position :
+			object->device.position) + 3.f * object->device.power;
 	if (object->object.animation.interpolation_frame_count > 0)
 		pose *= (real)object->object.animation.interpolation_frame_index;
 	if (object->object.scale > 0.f)
@@ -181,7 +184,7 @@ static long object_make(long index, long identifier, short type, long definition
 	object->object.animation.state.index = NONE;
 	object->object.parent_object_index = NONE;
 	memset(object->object.outgoing_function_values, 0, sizeof(object->object.outgoing_function_values));
-	object->device_position = 0.f;
+	memset(&object->device, 0, sizeof(object->device));
 	object->object.node_matrices.offset = (short)offsetof(struct object_datum, matrices);
 	object->object.node_matrices.size = sizeof(object->matrices);
 	object->object.node_orientations.offset = (short)offsetof(struct object_datum, orientations);
@@ -196,10 +199,11 @@ static long object_make(long index, long identifier, short type, long definition
 enum
 {
 	_move, _turn, _roll, _scale, _mirror, _redefine, _animate, _next_frame, _graph, _interpolate, _animate_automatically,
-	_function_value, _device_move, _attach, _detach, NUMBER_OF_WAYS,
+	_function_value, _device_move, _device_power, _device_reverse, _attach, _detach, NUMBER_OF_WAYS,
 };
 static char const *const ways[NUMBER_OF_WAYS] = { "move", "turn", "roll", "scale", "mirror", "redefine", "animate",
-	"next-frame", "graph", "interpolate", "animate-automatically", "function-value", "device-move", "attach", "detach" };
+	"next-frame", "graph", "interpolate", "animate-automatically", "function-value", "device-move",
+	"device-power", "device-reverse", "attach", "detach" };
 
 static void change(long object_index, int way, long parent_object_index, int amount)
 {
@@ -236,7 +240,9 @@ static void change(long object_index, int way, long parent_object_index, int amo
 		object->object.flags ^= FLAG(_object_animates_automatically_bit);
 		break;
 	case _function_value: object->object.outgoing_function_values[0] += distance; break;
-	case _device_move: object->device_position += distance; break;
+	case _device_move: object->device.position += distance; break;
+	case _device_power: object->device.power += distance; break;
+	case _device_reverse: object->device.flags ^= FLAG(_device_position_reversed_bit); break;
 	/* (placed relative to its parent, as object_attach_to_node does) */
 	case _attach:
 		if (object->object.parent_object_index == NONE && parent_object_index != object_index &&
@@ -308,8 +314,9 @@ int main(int argc, char **argv)
 	}
 	if (!strcmp(name, "still"))
 	{
-		/* what the change is for: the types a match has lying about, computed once */
-		for (index = 0; index < 5; index++)
+		/* what the change is for: the types a match has lying about, and doors
+		and lifts nobody moves, computed once */
+		for (index = 0; index < 8; index++)
 		{
 			long object = object_make(index, 7, types[index], index % 2);
 
