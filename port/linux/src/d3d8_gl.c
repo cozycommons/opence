@@ -8436,9 +8436,12 @@ structure's), so each such set of places has a vertex array of its own,
 made the first time, and the draw binds it: one call. Other draws use the
 device's own vertex array, pointed as before. A vertex array holds the
 element array buffer's binding too, kept here for each. Past
-VERTEX_ARRAY_CACHE_MAXIMUM, they are all deleted and made again. */
+VERTEX_ARRAY_CACHE_MAXIMUM, the ones no draw has used for a few frames are
+deleted (vertex_array_cache_trim). */
 #define VERTEX_ARRAY_CACHE_SLOTS 8192
 #define VERTEX_ARRAY_CACHE_MAXIMUM 4096
+/* a vertex array drawn from no more than this many frames ago stays */
+#define VERTEX_ARRAY_CACHE_RECENT_FRAMES 2
 
 struct vertex_array_cache_entry
 {
@@ -8451,6 +8454,9 @@ struct vertex_array_cache_entry
 	/* its element array buffer binding, when known: kept in the epoch */
 	GLuint element_array_buffer;
 	unsigned long element_epoch;
+	/* where its search begins in the slots, and device.frame at its latest draw */
+	unsigned long hash;
+	unsigned long drawn_frame;
 };
 
 static struct
@@ -8500,23 +8506,53 @@ static void vertex_array_cache_bind(struct vertex_array_cache_entry *entry)
 		entry->element_epoch == vertex_array_cache.element_epoch ? entry->element_array_buffer : (GLuint)-1;
 }
 
-static void vertex_array_cache_clear(void)
+/* Makes room. The structure's visible triangles begin at another vertex as
+the camera moves, a vertex array for each place, so the cache fills while the
+same few hundred are drawn from every frame: deleted with the rest, those were
+all made again in the next frame, some thousands of calls into the browser at
+once. They stay, in the slots their searches find them in; when more than half
+are in use there is no room to be made that way, and all go, as before. */
+static void vertex_array_cache_trim(void)
 {
-	unsigned long slot;
+	static struct vertex_array_cache_entry *recent[VERTEX_ARRAY_CACHE_MAXIMUM];
+	unsigned long slot, index, count = 0;
 
 	vertex_array_cache_bind(NULL);
 	for (slot = 0; slot < VERTEX_ARRAY_CACHE_SLOTS; slot++)
 	{
 		struct vertex_array_cache_entry *entry = vertex_array_cache.slots[slot];
 
-		if (entry)
+		if (!entry)
+			continue;
+		vertex_array_cache.slots[slot] = NULL;
+		if (device.frame - entry->drawn_frame <= VERTEX_ARRAY_CACHE_RECENT_FRAMES && count < VERTEX_ARRAY_CACHE_MAXIMUM)
+		{
+			recent[count++] = entry;
+		}
+		else
 		{
 			glDeleteVertexArrays(1, &entry->vertex_array);
 			free(entry);
-			vertex_array_cache.slots[slot] = NULL;
 		}
 	}
-	vertex_array_cache.count = 0;
+	if (count > VERTEX_ARRAY_CACHE_MAXIMUM / 2)
+	{
+		for (index = 0; index < count; index++)
+		{
+			glDeleteVertexArrays(1, &recent[index]->vertex_array);
+			free(recent[index]);
+		}
+		count = 0;
+	}
+	for (index = 0; index < count; index++)
+	{
+		for (slot = recent[index]->hash % VERTEX_ARRAY_CACHE_SLOTS; vertex_array_cache.slots[slot];
+			slot = (slot + 1) % VERTEX_ARRAY_CACHE_SLOTS)
+		{
+		}
+		vertex_array_cache.slots[slot] = recent[index];
+	}
+	vertex_array_cache.count = count;
 }
 
 /* binds the vertex array of the declaration reading its streams (streams,
@@ -8565,7 +8601,7 @@ static BOOL vertex_array_cache_use(const struct vertex_shader_object *declaratio
 	{
 		if (vertex_array_cache.count >= VERTEX_ARRAY_CACHE_MAXIMUM)
 		{
-			vertex_array_cache_clear();
+			vertex_array_cache_trim();
 			return vertex_array_cache_use(declaration, streams, buffers, offsets);
 		}
 		entry = calloc(1, sizeof(*entry));
@@ -8573,6 +8609,8 @@ static BOOL vertex_array_cache_use(const struct vertex_shader_object *declaratio
 			return FALSE;
 		entry->declaration = declaration;
 		entry->streams = streams;
+		entry->hash = hash;
+		entry->drawn_frame = device.frame;
 		for (stream = 0; stream < 16; stream++)
 		{
 			if (streams & (1UL << stream))
@@ -8614,6 +8652,7 @@ static BOOL vertex_array_cache_use(const struct vertex_shader_object *declaratio
 		}
 		return TRUE;
 	}
+	entry->drawn_frame = device.frame;
 	vertex_array_cache_bind(entry);
 	return TRUE;
 }
