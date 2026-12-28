@@ -151,6 +151,14 @@ def test_every_build_waits_for_its_profile():
         assert "pgo_profile(n, sln, " in source, name
 
 
+def test_the_map_validator_waits_for_the_profile():
+    """its program is compiled with the profile too (posix_extra), beside the game's objects"""
+    source = (ROOT / "tools" / "linux_build.py").read_text(encoding="utf-8")
+    edge = source[source.index("outputs=tool_object,"):].split("n.build(")[0]
+    assert "posix_extra" in edge
+    assert "*implicit_inputs]" in edge
+
+
 @pytest.mark.parametrize("arguments, pgo", [([], "use"), (["--pgo=off"], "off")])
 def test_ci_builds_a_release_without_one_only_when_asked(monkeypatch, arguments, pgo):
     commands = []
