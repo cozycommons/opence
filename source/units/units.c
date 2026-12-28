@@ -995,6 +995,16 @@ static void unit_drop_inventory_weapons(
 	long unit_index);
 
 static void unit_verify_vectors(long unit_index, char const *debugstring);
+/* port: whether a check of a unit's vectors has failed */
+static boolean unit_vectors_failed = FALSE;
+#ifdef HALO_RELEASE
+/* port: a release build logs a failed check and goes on, so one a tick, the
+update's last ("unit-update-end"), finds the bad vectors. The others, some
+seven a tick for each unit, only name the step: made once a check has failed,
+from the next tick on. */
+#define unit_verify_vectors(unit_index, debugstring) \
+	(unit_vectors_failed ? unit_verify_vectors(unit_index, debugstring) : (void)0)
+#endif
 static void unit_running_blind(long unit_index, real_vector3d *run_vector);
 
 static boolean unit_integrated_night_vision_is_active(long unit_index);
@@ -6382,7 +6392,8 @@ boolean unit_update(
 		}
 	}
 
-	unit_verify_vectors(unit_index, "unit-update-end");
+	/* port: (the function: made every tick) */
+	(unit_verify_vectors)(unit_index, "unit-update-end");
 	
 	profile_exit(unit_update_section);
 	
@@ -12338,7 +12349,7 @@ static void unit_cause_continuous_melee_damage(
 	return;
 }
 
-static void unit_verify_vectors(
+static void (unit_verify_vectors)(
 	long unit_index,
 	char const *debugstring)
 {
@@ -12348,6 +12359,7 @@ static void unit_verify_vectors(
 	{
 		struct unit_datum *unit = unit_get(unit_index);
 
+		unit_vectors_failed = TRUE;
 		ai_debug_describe_actor(
 			unit->unit.actor_index==NONE ? unit->unit.swarm_actor_index : unit->unit.actor_index,
 			unit_index,
