@@ -308,51 +308,30 @@ static short object_name_new(
 	return (short)(stage->scenario->object_names.count - 1);
 }
 
-void prop_elevator(
-	struct stage *stage,
+/* a graph's next animation: its one node rising from 0 to rise, a frame a tick
+over frames, its rotation and scale the same every frame (the identity) */
+static void rising_animation_add(
+	struct animation_graph *graph,
 	char const *name,
-	real_rectangle3d const *platform,
-	real_point3d const *position,
+	short type,
 	real rise,
-	real seconds)
+	long frames)
 {
 	enum { QUATERNION_ONE = 32767 };
-	long frames = MAX(1, (long)(seconds * TICKS_PER_SECOND)) + 1;
-	struct animation_graph *graph;
-	struct device_animations *device;
-	struct animation_graph_animation_index *slots;
-	struct animation_node *node;
-	struct animation *animation;
-	struct machine_definition *machine;
-	struct scenario_object_palette_entry *palette;
-	struct machine_placement *placement;
+	struct animation *animation = cache_block_add(&graph->animations, sizeof(*animation));
 	short *rotation;
 	real *scale;
 	real_point3d *translations;
-	long graph_handle, machine_handle, frame;
-	void *data;
+	long frame;
 
-	/* its rise: one animation of its one node, a frame a tick, which a device
-	plays by its position (devices.c: the position slot) */
-	graph_handle = cache_tag_new(FOURCC('a', 'n', 't', 'r'), NONE, NONE, name, sizeof(struct animation_graph), &data);
-	graph = data;
-	device = cache_block(&graph->device_animations, 1, sizeof(*device));
-	slots = cache_block(&device->animations, 1, sizeof(*slots));
-	slots[0].animation_index = 0;
-	node = cache_block(&graph->nodes, 1, sizeof(*node));
-	strcpy(node->name, "root");
-	node->next_sibling_node_index = node->first_child_node_index = node->parent_node_index = NONE;
-	animation = cache_block(&graph->animations, 1, sizeof(*animation));
-	strcpy(animation->name, "position");
-	/* (a device plays its animations over its nodes at rest: overlays, devices.c) */
-	animation->type = _animation_overlay;
+	strcpy(animation->name, name);
+	animation->type = type;
 	animation->frame_count = (short)frames;
 	animation->frame_size = sizeof(real_point3d);
 	animation->node_count = 1;
 	animation->next_animation_index = NONE;
 	animation->sound_index = NONE;
 	animation->nodes_with_translation_flags[0] = 1;
-	/* (its rotation and scale, the same every frame: the identity) */
 	animation->default_data.size = 4 * sizeof(short) + sizeof(real);
 	rotation = animation->default_data.address = cache_allocate(animation->default_data.size);
 	rotation[3] = QUATERNION_ONE;
@@ -362,6 +341,110 @@ void prop_elevator(
 	translations = animation->data.address = cache_allocate(animation->data.size);
 	for (frame = 0; frame < frames; frame++)
 		translations[frame].z = rise * frame / (frames - 1);
+}
+
+/* the one node of a graph's animations */
+static void animation_root_node_add(
+	struct animation_graph *graph)
+{
+	struct animation_node *node = cache_block(&graph->nodes, 1, sizeof(*node));
+
+	strcpy(node->name, "root");
+	node->next_sibling_node_index = node->first_child_node_index = node->parent_node_index = NONE;
+}
+
+void prop_named_scenery(
+	struct stage *stage,
+	char const *name,
+	real_point3d const *position)
+{
+	static short palette_entry = NONE;
+	struct scenery_placement *placement;
+
+	if (palette_entry == NONE)
+	{
+		struct object_definition *scenery;
+		struct scenario_object_palette_entry *palette;
+		void *data;
+		long handle = cache_tag_new(FOURCC('s', 'c', 'e', 'n'), FOURCC('o', 'b', 'j', 'e'), NONE, "stagekit\\scenery",
+			sizeof(struct object_definition), &data);
+
+		scenery = data;
+		scenery->object.type = _object_type_scenery;
+		cache_reference(&scenery->object.model, prop_empty_model());
+		/* (StageKit's own) */
+		scenery->object.bounding_radius = 0.5f;
+		scenery->object.bounding_offset.x = 0.125f;
+		palette = cache_block_add(&stage->scenario->scenery_palette, sizeof(*palette));
+		cache_reference(&palette->reference, handle);
+		palette_entry = (short)(stage->scenario->scenery_palette.count - 1);
+	}
+	placement = cache_block_add(&stage->scenario->scenery, sizeof(*placement));
+	placement->object.palette_entry_index = palette_entry;
+	placement->object.name_index = object_name_new(stage, name, _object_type_scenery,
+		(short)(stage->scenario->scenery.count - 1));
+	placement->object.position = *position;
+}
+
+void prop_scenery_animation(
+	char const *graph_name,
+	char const *animation_name,
+	real rise,
+	real seconds)
+{
+	void *data;
+
+	cache_tag_new(FOURCC('a', 'n', 't', 'r'), NONE, NONE, graph_name, sizeof(struct animation_graph), &data);
+	animation_root_node_add(data);
+	rising_animation_add(data, animation_name, _animation_base, rise, MAX(1, (long)(seconds * TICKS_PER_SECOND)) + 1);
+}
+
+void place_flag(
+	struct stage *stage,
+	char const *name,
+	real_point3d const *position,
+	real yaw)
+{
+	struct scenario_cutscene_flag *flag = cache_block_add(&stage->scenario->cutscene_flags, sizeof(*flag));
+
+	if (strlen(name) >= sizeof(flag->name))
+	{
+		fprintf(stderr, "stagekit: the flag name %s is longer than %d characters\n", name, (int)sizeof(flag->name) - 1);
+		exit(1);
+	}
+	strcpy(flag->name, name);
+	flag->position = *position;
+	flag->facing.yaw = yaw;
+}
+
+void prop_elevator(
+	struct stage *stage,
+	char const *name,
+	real_rectangle3d const *platform,
+	real_point3d const *position,
+	real rise,
+	real seconds)
+{
+	long frames = MAX(1, (long)(seconds * TICKS_PER_SECOND)) + 1;
+	struct animation_graph *graph;
+	struct device_animations *device;
+	struct animation_graph_animation_index *slots;
+	struct machine_definition *machine;
+	struct scenario_object_palette_entry *palette;
+	struct machine_placement *placement;
+	long graph_handle, machine_handle;
+	void *data;
+
+	/* its rise: one animation of its one node, a frame a tick, which a device
+	plays by its position (devices.c: the position slot) */
+	graph_handle = cache_tag_new(FOURCC('a', 'n', 't', 'r'), NONE, NONE, name, sizeof(struct animation_graph), &data);
+	graph = data;
+	device = cache_block(&graph->device_animations, 1, sizeof(*device));
+	slots = cache_block(&device->animations, 1, sizeof(*slots));
+	slots[0].animation_index = 0;
+	animation_root_node_add(graph);
+	/* (a device plays its animations over its nodes at rest: overlays, devices.c) */
+	rising_animation_add(graph, "position", _animation_overlay, rise, frames);
 
 	machine_handle = cache_tag_new(FOURCC('m', 'a', 'c', 'h'), FOURCC('d', 'e', 'v', 'i'), FOURCC('o', 'b', 'j', 'e'),
 		name, sizeof(struct machine_definition), &data);

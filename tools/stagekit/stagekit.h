@@ -125,6 +125,16 @@ void prop_obstacle(struct stage *stage, char const *name, real_rectangle3d const
 it falls, comes to rest on what is under it and lies there */
 void prop_equipment(struct stage *stage, real_point3d const *position);
 
+/* scenery the cues call name, of the empty model and with nothing solid, at position */
+void prop_named_scenery(struct stage *stage, char const *name, real_point3d const *position);
+
+/* an animation for it (scenery_animation_start <object> <graph_name> <animation_name>):
+it rises rise in seconds */
+void prop_scenery_animation(char const *graph_name, char const *animation_name, real rise, real seconds);
+
+/* a place the cues call name (object_teleport <object> <name>), facing yaw */
+void place_flag(struct stage *stage, char const *name, real_point3d const *position, real yaw);
+
 /* a platform (bounds in its own space) at position that rises rise in seconds
 when its position is set to 1 (device_set_position <name> 1) and comes down
 when set to 0, as the game's lifts do; elevator: what stands on it rides it */

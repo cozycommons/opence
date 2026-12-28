@@ -19,9 +19,10 @@ extern struct stagekit_scenario const scenario_elevator;
 extern struct stagekit_scenario const scenario_vibrate;
 extern struct stagekit_scenario const scenario_crowd;
 extern struct stagekit_scenario const scenario_items;
+extern struct stagekit_scenario const scenario_moved;
 
 static struct stagekit_scenario const *const scenarios[] = { &scenario_walk, &scenario_obstacle, &scenario_elevator,
-	&scenario_vibrate, &scenario_crowd, &scenario_items };
+	&scenario_vibrate, &scenario_crowd, &scenario_items, &scenario_moved };
 
 /* ---------- public code */
 
