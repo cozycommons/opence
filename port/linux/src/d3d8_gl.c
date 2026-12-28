@@ -8914,11 +8914,19 @@ void WINAPI D3DDevice_DrawVertices(D3DPRIMITIVETYPE primitive_type, UINT start_v
 /* WebGL has no base vertex, so the indices of a draw are rebased (less their
 smallest) and uploaded with it, a call into the browser each and a check of
 their range by it; and the game's index buffers are ordinary memory, which
-the mirror does not hold. An index array drawn twice the same is kept
-instead, rebased, in a buffer of its own: a draw of it compares its indices
-with a copy and draws from the buffer. Arrays that change (the structure's
-visible triangles, made each frame) are never the same twice, and are
-uploaded as before. When the buffer is full, everything kept is forgotten.
+the mirror does not hold. An index array a later frame draws the same is
+kept instead, rebased, in a buffer of its own: a draw of it compares its
+indices with a copy and draws from the buffer. Arrays that change (the
+structure's visible triangles, made each frame) are uploaded as before. When
+the buffer is full, everything kept is forgotten.
+
+The same twice within a frame keeps nothing: each pass of a frame draws the
+structure's triangles again, and kept for that they were written into the
+buffers a frame later, when the game had made others, in room taken anew
+each frame until the buffer was full. Every model's array was then forgotten
+with them, and uploaded draw by draw until kept anew. An array that changes
+after it was kept must stay the same twice as many frames each time, 64 at
+most, before it is kept again.
 
 WebGL on Metal waits for the GPU before it writes a buffer that a queued
 draw reads (web_chunk_get), and the kept arrays are drawn from every frame:
@@ -8939,6 +8947,7 @@ An array too large for a page is not kept. */
 #define INDEX_CACHE_SLOTS 8192
 #define INDEX_CACHE_PROBES 4
 #define INDEX_CACHE_ALL_FRAMES ((1u << STREAM_BUFFER_RING) - 1)
+#define INDEX_CACHE_CHANGES_MAXIMUM 6
 
 struct index_cache_entry
 {
@@ -8954,6 +8963,12 @@ struct index_cache_entry
 	unsigned long kept;
 	/* the frames of the ring whose buffers have it, a bit each */
 	unsigned char written;
+	/* how often it has changed after it was kept (INDEX_CACHE_CHANGES_MAXIMUM
+	at most), and device.frame when the copy was made and when it was last
+	drawn */
+	unsigned char changes;
+	unsigned long copied_frame;
+	unsigned long drawn_frame;
 };
 
 static struct
@@ -9021,6 +9036,20 @@ static void index_cache_begin_frame(void)
 	index_cache.pending_count = remaining;
 }
 
+/* whether a new array should take candidate's place rather than other's: an
+empty one's first, then that of the array drawn longest ago, and of two drawn
+in the same frame the one not kept. (By what was kept alone, two arrays that
+began at the same slot took it from each other at every draw, the empty slot
+beside it never used, and neither was ever kept.) */
+static BOOL index_cache_replace_first(const struct index_cache_entry *candidate, const struct index_cache_entry *other)
+{
+	if (!candidate->address || !other->address)
+		return !candidate->address && other->address;
+	if (candidate->drawn_frame != other->drawn_frame)
+		return device.frame - candidate->drawn_frame > device.frame - other->drawn_frame;
+	return candidate->kept != index_cache.epoch && other->kept == index_cache.epoch;
+}
+
 /* this frame's buffer with the rebased indices kept for the array, their
 offset in it and their extent; FALSE if it is not kept (yet) or not yet in this
 frame's buffer */
@@ -9043,9 +9072,11 @@ static BOOL index_cache_get(const WORD *indices, unsigned long count, unsigned l
 			entry = candidate;
 			break;
 		}
-		if (!oldest || candidate->kept < oldest->kept)
+		if (!oldest || index_cache_replace_first(candidate, oldest))
 			oldest = candidate;
 	}
+	if (entry)
+		entry->drawn_frame = device.frame;
 	if (entry && entry->copy && !memcmp(entry->copy, indices, size))
 	{
 		if (entry->kept == index_cache.epoch)
@@ -9058,8 +9089,10 @@ static BOOL index_cache_get(const WORD *indices, unsigned long count, unsigned l
 			*offset = entry->offset % INDEX_CACHE_PAGE_SIZE;
 			return TRUE;
 		}
-		/* the second time the same: kept from now on, in the frames'
+		/* the same for long enough: kept from now on, in the frames'
 		buffers as each of them begins (index_cache_begin_frame) */
+		if (device.frame - entry->copied_frame < (1UL << entry->changes))
+			return FALSE;
 		if (index_cache.used % INDEX_CACHE_PAGE_SIZE + size > INDEX_CACHE_PAGE_SIZE)
 			index_cache.used += INDEX_CACHE_PAGE_SIZE - index_cache.used % INDEX_CACHE_PAGE_SIZE;
 		if (index_cache.used + size > INDEX_CACHE_SIZE)
@@ -9079,7 +9112,14 @@ static BOOL index_cache_get(const WORD *indices, unsigned long count, unsigned l
 	}
 	/* seen for the first time, or changed: remembered */
 	if (!entry)
+	{
 		entry = oldest;
+		entry->changes = 0;
+	}
+	else if (entry->kept == index_cache.epoch && entry->changes < INDEX_CACHE_CHANGES_MAXIMUM)
+	{
+		entry->changes++;
+	}
 	if (entry->capacity < count)
 	{
 		WORD *grown = realloc(entry->copy, size);
@@ -9096,6 +9136,8 @@ static BOOL index_cache_get(const WORD *indices, unsigned long count, unsigned l
 	entry->address = indices;
 	entry->count = count;
 	entry->kept = 0;
+	entry->copied_frame = device.frame;
+	entry->drawn_frame = device.frame;
 	index_extent(indices, count, 0, FALSE, minimum, maximum);
 	entry->minimum = (WORD)*minimum;
 	entry->maximum = (WORD)*maximum;
