@@ -8781,13 +8781,18 @@ static unsigned long setup_streams_from(unsigned long first, unsigned long count
 				streams |= 1UL << index;
 		}
 		/* (not back: a stream is not the mirror's, or its vertices before
-		first are not in the same buffer of the mirror) */
+		first are not in the same buffer of the mirror, or it has no stride:
+		its attributes do not start further on for a later first, so they
+		are not further back for an earlier one either) */
 		if (total || !streams)
 			back = 0;
 		for (index = 0; index < 16 && back; index++)
 		{
-			if (placed[index] && stream_offsets[index] < back * device.streams[index].stride)
+			if (placed[index] && (!device.streams[index].stride ||
+				stream_offsets[index] < back * device.streams[index].stride))
+			{
 				back = 0;
+			}
 		}
 		for (index = 0; index < 16 && back; index++)
 		{

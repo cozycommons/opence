@@ -1013,6 +1013,11 @@ int main(int argc, char **argv)
 			frame_end();
 		}
 		CHECK(stepped > 60 * STRUCTURE, "draws with their attributes started back: %lu", stepped);
+		/* a stream without a stride: its attributes start at the same place whatever the first vertex is, so they
+		are never started back, and the indices are rebased as before */
+		streams_set(&declaration_plain, vertices_many, 0, NULL, 0, 0);
+		prepare_draw(FALSE);
+		CHECK(setup_streams_from(40, 1, 40) == 0, "a stream without a stride has its attributes started back");
 		return 0;
 	}
 #endif

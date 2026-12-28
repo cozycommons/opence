@@ -161,9 +161,17 @@ def test_the_restart_index_is_never_sent_as_it_is():
 @with_streams_from
 def test_attributes_do_not_step_back_out_of_their_buffer():
     """(negative control) vertices before the smallest index that lie in the mirror's buffer before this one"""
-    wrong = mutated(code(), "if (placed[index] && stream_offsets[index] < back * device.streams[index].stride)", "if (0)")
+    wrong = mutated(code(), "\t\t\t\tstream_offsets[index] < back * device.streams[index].stride))", "\t\t\t\t0))")
     status, output = case(wrong, "stepped-back")
     assert status == CHECK_FAILED and "outside its buffer" in output, output
+
+
+@with_streams_from
+def test_a_stream_without_a_stride_is_not_stepped_back():
+    """(negative control) its attributes start at the same place for every first vertex: indices as they are read others"""
+    wrong = mutated(code(), "if (placed[index] && (!device.streams[index].stride ||", "if (placed[index] && (")
+    status, output = case(wrong, "stepped-back")
+    assert status == CHECK_FAILED and "without a stride" in output, output
 
 
 @with_the_setting
