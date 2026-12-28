@@ -30,7 +30,7 @@ def test_vertex_arrays_made_and_deleted_are_counted():
     assert status == 0, output
 
 
-def test_the_counts_are_the_last_words_and_the_others_stay():
+def test_the_counts_keep_their_words_and_the_others_stay():
     status, output = case(code(), "words")
     assert status == 0, output
 

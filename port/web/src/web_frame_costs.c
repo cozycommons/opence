@@ -322,6 +322,7 @@ void frame_scene_match(const char *map, int again, int mode, int players, int bo
 
 static struct
 {
+	__typeof__(halo_glShaderSource) ShaderSource;
 	__typeof__(halo_glCompileShader) CompileShader;
 	__typeof__(halo_glLinkProgram) LinkProgram;
 	__typeof__(halo_glGetShaderiv) GetShaderiv;
@@ -398,14 +399,31 @@ static void count_draw(GLenum mode, GLsizei count)
 		costs.counts[_frame_count_triangles] += (uint32_t)count - 2;
 }
 
+/* (a shader's text, a compile and a link also add to running totals in the
+page's words, whether or not the frames are recorded: the record keeps only
+the last frames, and what matters is whether any came after the loading) */
+static void counted_ShaderSource(GLuint shader, GLsizei count, const GLchar *const *strings, const GLint *lengths)
+{
+	GLsizei index;
+
+	for (index = 0; index < count; index++)
+	{
+		web_shared[_web_shader_source_bytes] += lengths && lengths[index] >= 0 ? (int32_t)lengths[index] :
+			(int32_t)strlen(strings[index]);
+	}
+	gl.ShaderSource(shader, count, strings, lengths);
+}
+
 static void counted_CompileShader(GLuint shader)
 {
+	web_shared[_web_shaders_compiled] += 1;
 	frame_count_add(_frame_count_shaders_compiled, 1);
 	frame_cost_scope(_frame_cost_shaders, gl.CompileShader(shader);)
 }
 
 static void counted_LinkProgram(GLuint program)
 {
+	web_shared[_web_programs_linked] += 1;
 	frame_count_add(_frame_count_shaders_linked, 1);
 	frame_cost_scope(_frame_cost_shaders, gl.LinkProgram(program);)
 }
@@ -545,6 +563,7 @@ void frame_costs_wrap_gl(void)
 #define COUNT(name) \
 	gl.name = halo_gl##name; \
 	halo_gl##name = counted_##name;
+	COUNT(ShaderSource)
 	COUNT(CompileShader)
 	COUNT(LinkProgram)
 	COUNT(GetShaderiv)

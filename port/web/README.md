@@ -443,7 +443,14 @@ multiply-adds). `tools/web_build.py` writes the graph.
   writes a few words of it itself (`port/web/src/web_shared.h`): the frames
   shown, whose count standing still while a map loads makes the page say
   so, and the touch controls' state, which `web_touch.c` hands the game as
-  the Android host does (`touch_input.c`).
+  the Android host does (`touch_input.c`). The last words are running totals
+  for a page that measures the game: vertex arrays made and deleted, shaders
+  compiled, the bytes of their text, and programs linked. The renderer makes
+  its programs while a map loads (the map's materials, those most maps need,
+  and those an earlier visit to the map needed), and one first needed later
+  holds a frame up. A test of a real game takes the totals when the game is
+  first playable and again after playing: on a map played before, the
+  shaders and programs must not have grown.
 - **SDL.** SDL 3.4.16, the release the other builds use, built as an
   Emscripten port: windows, input, controllers and audio (an AudioWorklet).
   Its buffer is SDL's own size, not the desktop's 512 frames, which
