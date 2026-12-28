@@ -16,8 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from harness import CHECK_FAILED, build, function, mutated, read, run, structure  # noqa: E402
 
 CASES = ["one-stall", "no-stall", "stalls-in-a-row", "bounded", "very-slow", "client-behind-its-host", "local",
-         "clock-set", "held"]
-CLOCK = ("game_time_initialize_for_new_map", "game_time_dispose_from_old_map", "game_time_set_distributed",
+         "clock-set", "held", "host-loading", "host-after-the-game"]
+CLOCK = ("game_time_host_not_playing", "game_time_initialize_for_new_map", "game_time_dispose_from_old_map", "game_time_set_distributed",
          "game_time_synchronize_distributed", "game_time_update")
 
 # a fault in the code, and the case that must catch it
@@ -35,6 +35,8 @@ NEGATIVE_CONTROLS = {
                                      "clock-set"),
     "kept-past-a-new-clock": (("a new clock invalidates its target */\n\ttick_catch_up_reset();",
                                "a new clock invalidates its target */"), "clock-set"),
+    "host-owes-while-loading": (("if (game_time_host_not_playing())\n\t\t\t\ttick_catch_up_reset();", ""), "host-after-the-game"),
+    "host-spreads-while-loading": (("server = global_network_game_server_get();", "return FALSE;"), "host-loading"),
     "off-is-not-as-before": (("\tif (!tick_catch_up.spread)\n\t\treturn due;\n",
                               "\tif (!tick_catch_up.spread)\n\t\treturn MIN(due, 7);\n"), "one-stall"),
 }
@@ -66,6 +68,11 @@ def test_negative_control(control):
 
 def test_off_by_default():
     assert re.search(r'\{ "network\.smooth_catch_up", _config_boolean, "false",', read("port/linux/src/port_config.c"))
+
+
+def test_a_host_starts_its_game_owing_nothing():
+    loaded = function(read("source/networking/network_server_manager.c"), "network_game_server_all_machines_have_loaded")
+    assert loaded.index("tick_catch_up_reset();") < loaded.index("server->state = _network_game_server_state_ingame;")
 
 
 def test_other_clocks_count_the_ticks_owed():

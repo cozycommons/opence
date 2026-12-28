@@ -45,10 +45,19 @@ static unsigned long world;
 static long ticks_run, frame_ticks, distributed_ticks;
 /* the host's queue of updates (MAXIMUM_SERVER_UPDATES) */
 static long updates_queued, updates_sent;
-struct network_game_server;
-#define global_network_game_server_get() ((struct network_game_server *)NULL)
+/* (the host's game: whether it is played, and the frames after it) */
+struct network_game_server { boolean playing; long engine_updates; };
+static struct network_game_server host = { TRUE };
+#define global_network_game_server_get() (&host)
+static boolean network_game_server_playing(struct network_game_server *server) { return server->playing; }
 static void network_game_server_update_ticks(struct network_game_server *server, short ticks)
 {
+	/* (the lobby's and the postgame's: no tick is queued) */
+	if (!server->playing)
+	{
+		server->engine_updates++;
+		return;
+	}
 	CHECK(ticks > 0 && updates_queued + ticks <= 32, "%d updates on %ld queued", ticks, updates_queued);
 	updates_queued += ticks;
 	updates_sent += ticks;
@@ -358,6 +367,69 @@ int main(int argc, char **argv)
 			CHECK(!globals.local_time && !tick_catch_up_owed() && !globals.last_local_time_elapsed, "%ld, %ld owed",
 				globals.local_time, tick_catch_up_owed());
 		}
+		return 0;
+	}
+	if (!strcmp(name, "host-loading"))
+	{
+		/* slow frames while the host waits for the others to load: the game
+		starts with its own frames' ticks, as without the spreading */
+		for (index = 0; index < COUNT(frame_times); index++)
+			for (other = 0; other < COUNT(stalls); other++)
+			{
+				int way;
+
+				for (way = 0; way < 2; way++)
+				{
+					begin(_game_connection_network_server, (boolean)way);
+					host.playing = FALSE;
+					for (frame = 0; frame < 20; frame++)
+					{
+						game_time_update(MIN((real)stalls[other] / 1000.f, 1.f));
+						CHECK(!globals.local_time && !tick_catch_up_owed(), "%ld ticks and %ld owed while loading",
+							globals.local_time, tick_catch_up_owed());
+					}
+					globals.leftover_dt = 0.f;
+					host.playing = TRUE;
+					for (frame = 0; frame < 60; frame++)
+					{
+						game_time_update((real)frame_times[index] / 1000.f);
+						ticks[way][frame] = globals.local_time;
+					}
+				}
+				CHECK(!memcmp(ticks[0], ticks[1], 60 * sizeof(ticks[0][0])),
+					"%d ms frames after %d ms ones: %ld ticks at first, %ld smooth", frame_times[index], stalls[other],
+					ticks[0][0], ticks[1][0]);
+			}
+		return 0;
+	}
+	if (!strcmp(name, "host-after-the-game"))
+	{
+		/* the game ends with ticks owed: none runs after it, nor in the
+		next one, and the postgame is updated as often as without */
+		long updates[2];
+		int way;
+
+		for (way = 0; way < 2; way++)
+		{
+			long ended;
+
+			begin(_game_connection_network_server, (boolean)way);
+			game_time_update(0.5f);
+			CHECK((tick_catch_up_owed() > 0) == way, "%ld owed", tick_catch_up_owed());
+			ended = globals.local_time;
+			host.playing = FALSE;
+			host.engine_updates = 0;
+			for (frame = 0; frame < 100; frame++)
+				game_time_update(frame % 10 == 9 ? 0.5f : 0.007f);
+			updates[way] = host.engine_updates;
+			CHECK(globals.local_time == ended && !tick_catch_up_owed(), "%ld ticks after the game, %ld owed",
+				globals.local_time - ended, tick_catch_up_owed());
+			globals.leftover_dt = 0.f;
+			host.playing = TRUE;
+			game_time_update(0.034f);
+			CHECK(globals.local_time == ended + 1, "%ld ticks in the next game's first frame", globals.local_time - ended);
+		}
+		CHECK(updates[0] == updates[1], "%ld updates after the game, %ld smooth", updates[0], updates[1]);
 		return 0;
 	}
 	fprintf(stderr, "no such case: %s\n", name);

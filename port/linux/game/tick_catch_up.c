@@ -19,6 +19,10 @@ few frames. What bounds it:
   machine whose every frame brings several ticks (a slow one) runs them as
   they come and never owes.
 
+A host whose game is not being played owes nothing (game_time_update, and
+network_game_server_all_machines_have_loaded): it runs no tick while the
+others load, nor after the game, and what it owed would run once a game does.
+
 The game's own clock (game_time_get) is behind by what is owed: whoever
 compares it with another machine's adds tick_catch_up_owed. (Not in the game
 state, whose layout the saved games share.)

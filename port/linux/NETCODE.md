@@ -254,7 +254,9 @@ frames instead (`port/linux/game/tick_catch_up.c`):
   brought, so a machine that is slow all the time runs its ticks as they come;
 - `game_time_get` is behind by the ticks owed: a client counts them
   (`tick_catch_up_owed`) before it finds itself behind the host's time, and
-  co-op's revert keeps them.
+  co-op's revert keeps them;
+- a host owes none outside its game: while it waits for the others to load, and
+  after the game, no tick runs, and the next game starts with its own.
 
 `tools/harness/tests/test_tick_catch_up.py` runs the real clock over made-up
 stalls both ways (run as a program, it prints the ticks of each frame).

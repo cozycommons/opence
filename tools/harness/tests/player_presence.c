@@ -80,6 +80,7 @@ static boolean network_game_add_player(struct network_game *game, struct network
 #define global_network_game_client_get() NULL
 #define network_game_client_get_game(client) (&host.game)
 #define mcc_load_network_disconnect() ((void)0)
+#define tick_catch_up_reset() ((void)0)
 #define CHAT_NAME_SIZE 12
 #define CHAT_TEXT_SIZE 64
 #define CHAT_MAXIMUM_LINES 4
