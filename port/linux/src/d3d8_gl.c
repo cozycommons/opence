@@ -1683,7 +1683,7 @@ struct gl_device
 #endif
 	unsigned long stream_offset;
 	GLuint index_buffer;
-#ifndef HALO_GLES
+#if !defined(HALO_GLES) || defined(HALO_WEB)
 	GLuint sequential_quad_buffer;
 #endif
 	unsigned long index_offset;
@@ -3416,7 +3416,7 @@ static void visibility_results_initialize(void);
 static BOOL visibility_readback_gl_ok(const char *phase);
 #endif
 
-#ifndef HALO_GLES
+#if !defined(HALO_GLES) || defined(HALO_WEB)
 static GLuint create_sequential_quad_buffer(void);
 #endif
 
@@ -3523,6 +3523,9 @@ static void gl_initialize(void)
 		}
 		device.stream_buffer = device.stream_buffers[0];
 		device.index_buffer = device.index_buffers[0];
+#ifdef HALO_WEB
+		device.sequential_quad_buffer = create_sequential_quad_buffer();
+#endif
 	}
 #endif
 #ifndef HALO_GLES
@@ -8811,17 +8814,26 @@ static WORD *quad_indices(const WORD *indices, unsigned long count, unsigned lon
 	return result;
 }
 
-#ifndef HALO_GLES
+#if !defined(HALO_GLES) || defined(HALO_WEB)
 /* Every unindexed quad uses the same two triangles. A 16-bit index can
    address 65,536 vertices, so one device-lifetime buffer covers them all. */
+#ifdef HALO_WEB
+/* (WebGL 2 always takes index 65535 for a primitive restart: the buffer stops
+a quad short of it, and a draw that long makes its indices as before. Written
+once, it is never a buffer a queued draw reads while it changes: web_chunk_get) */
+#define SEQUENTIAL_QUAD_VERTICES 65532u
+#else
 #define SEQUENTIAL_QUAD_VERTICES 65536u
+#endif
 
 static GLuint create_sequential_quad_buffer(void)
 {
 	unsigned long count;
 	WORD *indices = quad_indices(NULL, SEQUENTIAL_QUAD_VERTICES, &count);
 	GLuint buffer = 0;
-	GLint bytes = 0;
+	/* (the size the driver gave it is asked only of desktop GL: a browser
+	would wait for its GPU process to answer, and reports no short buffer) */
+	GLint bytes = (GLint)(count * sizeof(WORD));
 
 	if (!indices)
 		return 0;
@@ -8830,7 +8842,9 @@ static GLuint create_sequential_quad_buffer(void)
 	{
 		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffer);
 		glBufferData(GL_ELEMENT_ARRAY_BUFFER, count * sizeof(WORD), indices, GL_STATIC_DRAW);
+#ifndef HALO_GLES
 		glGetBufferParameteriv(GL_ELEMENT_ARRAY_BUFFER, GL_BUFFER_SIZE, &bytes);
+#endif
 		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, device.index_buffer);
 		if (bytes != (GLint)(count * sizeof(WORD)))
 		{
@@ -8848,7 +8862,7 @@ static void draw_sequential_quads(unsigned long vertices)
 	unsigned long count;
 	WORD *indices;
 
-#ifndef HALO_GLES
+#if !defined(HALO_GLES) || defined(HALO_WEB)
 	if (device.sequential_quad_buffer && vertices <= SEQUENTIAL_QUAD_VERTICES)
 	{
 		state_element_array_buffer(device.sequential_quad_buffer);
