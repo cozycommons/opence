@@ -795,14 +795,8 @@ boolean item_update(
 			definition->item.flags,
 			_item_definition_antigravity_bit))
 		{
-			struct object_marker marker;
-
-			object_get_marker_by_name(
-				item_index,
-				"ground point",
-				&marker,
-				1);
-
+			/* port: the "ground point" marker was looked up here, by name among
+			the model's, every tick of every item at rest, and never read */
 			if (TEST_FLAG(item->item.flags, _item_on_structure_bit) &&
 				item_rested_surface_index(item) != NONE &&
 				item->item.bsp_index == global_structure_bsp_index_get())

@@ -109,6 +109,17 @@ class Session:
         return [line for line in self.log.splitlines() if (tick := TICK.search(line)) and
                 self.start <= int(tick.group(1)) <= self.end]
 
+    def objects(self):
+        """each second of the slice's objects, all of their state in a hash: (tick, how many, the hash)"""
+        return [found for found in re.findall(r"network test: objects at tick (\d+): (\d+) (\w+)", self.log)
+                if self.start <= int(found[0]) <= self.end]
+
+    def node_matrices(self):
+        """a game that checks the node matrices it would have kept (HALO_NODE_MATRICES_CHECK): how many, and how many
+        of them were wrong, by the last count logged (each power of two)"""
+        counts = re.findall(r"node matrices: (\d+) would have been kept, (\d+) of them wrong", self.debug)
+        return tuple(int(count) for count in counts[-1]) if counts else (0, 0)
+
     def tails(self, lines=25):
         """the end of each machine's logs: what a failed test shows"""
         return "\n".join(f"{path}:\n" + "\n".join(path.read_text(errors="replace").splitlines()[-lines:])
@@ -155,7 +166,7 @@ def launch(machine, input, address, broadcast, test, init="", **environment):
                        HALO_NET_ONLINE="false", SDL_AUDIODRIVER="dummy", SDL_VIDEODRIVER="offscreen", HALO_NO_AUDIO="1",
                        HALO_NULL_RENDERER="1", HALO_UPDATE_AUTO="false", HALO_TEST_INPUT=input,
                        HALO_SAVE_ROOT=str(machine / "save"), XDG_RUNTIME_DIR=str(machine / "runtime"),
-                       HOME=str(machine), HALO_NETWORK_TEST=test, HALO_NET_ADDRESS=address,
+                       HOME=str(machine), HALO_NETWORK_TEST=test, HALO_NETWORK_TEST_LOG="1", HALO_NET_ADDRESS=address,
                        HALO_NET_BROADCAST=broadcast, **environment)
     with LAUNCHING, open(machine / "game.log", "w") as log:
         # (the game, and the libraries it finds beside it, in machine's own folder: a desktop build keeps its
@@ -218,10 +229,10 @@ def session(folder, start, seconds):
                    debug.read_text(errors="replace") if debug.exists() else "")
 
 
-def play(folder, seconds, slot=0, cues=(), input="bot:1"):
+def play(folder, seconds, slot=0, cues=(), input="bot:1", **environment):
     """the game on folder's custom_maps/void.map on one machine for seconds of game time (a Session); slot sets
     the run's addresses apart, so runs go side by side; the game runs the cues' (second, console line) at their
-    ticks; input is debug.test_input's.
+    ticks; input is debug.test_input's, environment more of the game's own.
 
     It plays the map in single player with no game data at all (a maps folder with only the header of an Xbox
     ui.map, which is all the game asks for to start: its check of the maps folder reads no more of it, and
@@ -230,7 +241,7 @@ def play(folder, seconds, slot=0, cues=(), input="bot:1"):
     (folder / "maps").mkdir(exist_ok=True)
     (folder / "maps" / "ui.map").write_bytes(struct.pack("<II", MAP_HEADER_SIGNATURE, XBOX_MAP_VERSION))
     game = launch(folder, input, f"127.10.{slot}.10", f"127.10.{slot}.11", "log",
-                  init="map_name custom_maps\\void\n", HALO_FIXED_STEP="1", **cue_settings(cues, 1))
+                  init="map_name custom_maps\\void\n", HALO_FIXED_STEP="1", **cue_settings(cues, 1), **environment)
     # (stopped here: debug.exit_after is read with the window's events, and the null renderer opens no window)
     try:
         start = play_slice(folder / "game.log", seconds, [game])

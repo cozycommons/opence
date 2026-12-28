@@ -337,6 +337,40 @@ static void network_test_append(
 		*length = MIN(*length + written, size - 1);
 }
 
+/* everything of every object, as this machine has it, in one hash: two runs of
+the same input that log the same have played the same, to the last bit
+(tools/stagekit's scenarios, and two builds of one) */
+static void network_test_log_objects(
+	void)
+{
+	long const padding = (long)&((struct object_datum *)NULL)->object.location.cluster_index + (long)sizeof(short);
+	unsigned long hash = 0x811C9DC5UL;
+	long count = 0;
+	long index;
+
+	for (index = 0; index < object_header_data->count; index++)
+	{
+		struct object_header_datum const *header = (struct object_header_datum const *)object_header_data->data + index;
+		byte const *state = (byte const *)header->datum;
+		long offset;
+
+		if (!header->identifier || !state)
+			continue;
+		count++;
+		hash = (hash ^ (unsigned long)index) * 0x01000193UL;
+		/* (FNV-1a) */
+		for (offset = 0; offset < header->data_size; offset++)
+		{
+			/* (not the two bytes after the location's cluster, which nothing
+			reads: what the stack held where the location was made) */
+			if (offset >= padding && offset < padding + (long)sizeof(short))
+				continue;
+			hash = (hash ^ state[offset]) * 0x01000193UL;
+		}
+	}
+	platform_log("network test: objects at tick %ld: %ld %08lx", game_time_get(), count, hash);
+}
+
 /* every player's unit, as this machine sees it */
 static void network_test_log_players(
 	void)
@@ -1201,7 +1235,10 @@ void network_test_update(
 	{
 		network_test.logged_time = game_time_get();
 		if (getenv("HALO_NETWORK_TEST_LOG") != NULL)
+		{
 			network_test_log_players();
+			network_test_log_objects();
+		}
 		if (network_test.shoot_interval > 0.0f &&
 			game_time_get() % MAX(1, (long)(network_test.shoot_interval * TICKS_PER_SECOND)) < TICKS_PER_SECOND)
 		{

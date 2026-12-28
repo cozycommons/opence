@@ -103,7 +103,7 @@ def generated(fault=None):
     if fault == 'scenery':
         animation_time = mutated(animation_time, 'scenery_try_and_get(object_index)', 'scenery_get(object_index)')
 
-    code = function(data, 'datum_try_and_get') + '\n' + function(data, 'datum_get') + '\n'
+    code = '\n'.join(function(data, name) for name in ('datum_try_and_get', 'datum_get_report', 'datum_get')) + '\n'
     code += function(data, 'datum_delete') + '\n'
     code += function(objects, 'object_try_and_get_and_verify_type') + '\n'
     code += function(objects, 'object_get_and_verify_type') + '\n'

@@ -951,6 +951,11 @@ static const struct config_setting config_settings[] =
 		"false, they walk through each other (the AI's characters they still\n"
 		"bump into). PLAYER COLLISIONS in co-op's Server Setup > Co-op Options\n"
 		"writes its choice here." },
+	{ "network.smooth_catch_up", _config_boolean, "false", "HALO_NET_SMOOTH_CATCH_UP", _environment_value, _platform_all,
+		"A network game's ticks after a stall of this machine (a hitch, a\n"
+		"window in the background) run a few a frame over the next 8 frames,\n"
+		"rather than all in the first, up to 30. Changes count from the next\n"
+		"map." },
 	{ "network.vehicle_riding", _config_boolean, "false", "HALO_NET_VEHICLE_RIDING", _environment_value, _platform_all,
 		"Host: the base setting: players standing on a moving vehicle are\n"
 		"carried by it (co-op's options in Server Setup set it). In\n"

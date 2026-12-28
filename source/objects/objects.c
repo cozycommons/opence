@@ -63,6 +63,8 @@ OBJECTS.C
 #include "units/bipeds.h" /* port: vehicle riding */
 /* port: object_bounds_cache.c's */
 void object_bounds_cache_update(long object_index, short type, real_point3d const *center, real radius);
+/* port: port/linux/game/object_node_matrices.c: which are still right */
+#include "object_node_matrices.h"
 /* port: port/linux/game/first_person_legs.c's */
 void first_person_legs_reset(void);
 
@@ -2678,6 +2680,11 @@ void object_compute_node_matrices(
 		cannot_interpolate_node_orientations_storage :
 		(real_orientation *)object_header_block_get(object_index, &object->object.node_orientations);
 
+	/* port: made from what they were last made from, they are the same
+	(object_node_matrices.c) */
+	if (object_node_matrices_unchanged(object_index, object, object_definition))
+		return;
+
 	/* port: a model without nodes is placed like no model (a map's count) */
 	if (object_definition->object.model.index!=NONE &&
 		model_definition_get(object_definition->object.model.index)->nodes.count>0)
@@ -3149,6 +3156,8 @@ void object_compute_node_matrices(
 	}
 	/* port: (and in the packed copy collision reads: object_bounds_cache.c) */
 	object_bounds_cache_update(object_index, object->object.type, &object->object.bounding_sphere_center, object->object.bounding_sphere_radius);
+	/* port: (kept until one of the values they were made from changes) */
+	object_node_matrices_computed(object_index, object, object_definition);
 
 	return;
 }
@@ -3707,6 +3716,9 @@ static long object_new_internal(
 			struct object_header_datum *object_header = object_header_get(object_index);
 			struct object_datum *object = object_get(object_index);
 			boolean success = TRUE;
+
+			/* port: (nothing kept of an object that had this index) */
+			object_node_matrices_forget(object_index);
 
 			SET_FLAG(object_header->flags, _object_header_being_created_bit, TRUE);
 			SET_FLAG(object_header->flags, _object_header_automatically_deactivate_bit, TRUE);

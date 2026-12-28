@@ -213,6 +213,52 @@ A host's game advertisement says that it plays this netcode. A client does
 not join a host that does not (one of network version 4 built before the
 lockstep netcode was removed, set to play it): it tells the player why.
 
+## After a stall
+
+A frame that comes late (a hitch, a load, a window in the background) owes the
+ticks its time took. Who runs them, and when (`game_time_update`,
+`main_update_time_unthrottled`):
+
+- **Alone** a frame counts for a 15th of a second at most, so it runs two
+  ticks at most: the game slows down for the stall rather than catch up, and
+  nobody is there to be out of step with.
+- **In a network game** a frame counts for a second at most, and runs all of
+  its ticks, up to 30, before it draws. Time past the second is lost: the
+  machine's clock is that much later from then on. Host and clients alike;
+  **nobody waits for anybody**.
+- **The host** makes an update for each tick it runs, all of a stall's at
+  once. It stays behind the clients by what its own stall lost past a second:
+  a client's clock never goes back.
+- **A client** hears the host's time once a second (each tick for its first
+  second in the game). Behind it by a second or less, it runs up to twice its
+  frames' ticks until it is there. Further behind, it takes the host's time at
+  once, and the ticks between are never run there.
+
+So machines are out of step only by a stall of more than a second, until the
+next of the host's updates, or by a host's own, for good and harmlessly: what
+a client is told is stamped with the ticks it is for.
+
+The cost is the frame after the stall: half a second's makes it run 15 ticks,
+and it is late itself by all their work.
+
+`network.smooth_catch_up` (false by default, one machine's own choice, nothing
+of it on the wire; it counts from the next map) runs those ticks over the next
+frames instead (`port/linux/game/tick_catch_up.c`):
+
+- every tick that would have run runs, in the same order: a frame's ticks that
+  wait are owed, never dropped;
+- all of them within 8 frames of the first that owes, which is not put off by
+  another stall in between: that one's ticks have the frames that are left (a
+  frame still runs 30 at most: owing more than that takes a frame longer);
+- a frame runs at least 2, and one more than both of the last two frames
+  brought, so a machine that is slow all the time runs its ticks as they come;
+- `game_time_get` is behind by the ticks owed: a client counts them
+  (`tick_catch_up_owed`) before it finds itself behind the host's time, and
+  co-op's revert keeps them.
+
+`tools/harness/tests/test_tick_catch_up.py` runs the real clock over made-up
+stalls both ways (run as a program, it prints the ticks of each frame).
+
 ## OpenCE network agreement
 
 OpenCE network version 46 covers Xbox, Custom Edition and MCC sessions.
@@ -232,7 +278,8 @@ MCC-owned and run only for MCC map names.
 The distributed header adds a checkpoint epoch. The host controls checkpoint
 recovery; stale updates from an earlier epoch cannot mutate the restored world.
 Shared co-op recovery restores the current roster and resets replica state.
-Small client-clock deficits recover through bounded actual simulation ticks.
+Small client-clock deficits recover through bounded actual simulation ticks
+(below, "After a stall").
 
 Scripted player poses carry five signed-16-bit direction vectors (30 bytes) for
 desired facing/aim/look and current aim/look, plus suspension in the unit flags.

@@ -926,6 +926,21 @@ real_plane3d *matrix4x3_inverse_transform_plane(
 	return result;
 }
 
+/* port: four elements at a time where the compiler has vectors: the same
+products, added in the same order, so the same bits. A matrix's twelve are
+read and written as three fours, the ones a multiply after this one reads.
+(64-bit ARM only: 32-bit NEON takes subnormals for zero.) */
+#if defined(__clang__) && (defined(__SSE__) || (defined(__ARM_NEON) && defined(__aarch64__)) || defined(__wasm_simd128__))
+#define MATRIX_MATH_VECTORS
+typedef real matrix_vector __attribute__((vector_size(16)));
+typedef real matrix_vector_unaligned __attribute__((vector_size(16), aligned(4), may_alias));
+
+#define MATRIX_VECTOR_ROW(b_elements, row) \
+	((b_elements)[(row) * 3 + 0] * a_forward + \
+	(b_elements)[(row) * 3 + 1] * a_left + \
+	(b_elements)[(row) * 3 + 2] * a_up)
+#endif
+
 void matrix4x3_multiply(
 	real_matrix4x3 const *a,
 	real_matrix4x3 const *b,
@@ -936,6 +951,27 @@ void matrix4x3_multiply(
 	real *result_elements = result->n[0];
 	real const *a_scale = &a->scale;
 
+#ifdef MATRIX_MATH_VECTORS
+	{
+		matrix_vector const a0 = *(matrix_vector_unaligned const *)(a_elements + 0);
+		matrix_vector const a1 = *(matrix_vector_unaligned const *)(a_elements + 4);
+		matrix_vector const a2 = *(matrix_vector_unaligned const *)(a_elements + 8);
+		/* (a's rows, the fourth element of each unused) */
+		matrix_vector const a_forward = a0;
+		matrix_vector const a_left = __builtin_shufflevector(a0, a1, 3, 4, 5, 5);
+		matrix_vector const a_up = __builtin_shufflevector(a1, a2, 2, 3, 4, 4);
+		matrix_vector const a_position = __builtin_shufflevector(a2, a2, 1, 2, 3, 3);
+		matrix_vector const forward = MATRIX_VECTOR_ROW(b_elements, 0);
+		matrix_vector const left = MATRIX_VECTOR_ROW(b_elements, 1);
+		matrix_vector const up = MATRIX_VECTOR_ROW(b_elements, 2);
+		matrix_vector const position = MATRIX_VECTOR_ROW(b_elements, 3) * *a_scale + a_position;
+
+		/* (all read before any is written: result may be a or b) */
+		*(matrix_vector_unaligned *)(result_elements + 0) = __builtin_shufflevector(forward, left, 0, 1, 2, 4);
+		*(matrix_vector_unaligned *)(result_elements + 4) = __builtin_shufflevector(left, up, 1, 2, 4, 5);
+		*(matrix_vector_unaligned *)(result_elements + 8) = __builtin_shufflevector(up, position, 2, 4, 5, 6);
+	}
+#else
 	{
 		/* the SSE block below: rows of b combine the rows of a, and the
 		position is scaled by a's scale before a's own is added */
@@ -958,6 +994,7 @@ void matrix4x3_multiply(
 		for (row = 0; row < 12; row++)
 			result_elements[row] = product[row];
 	}
+#endif
 
 	result->scale = a->scale * b->scale;
 

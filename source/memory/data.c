@@ -142,6 +142,36 @@ void *datum_try_and_get(
 	return header;
 }
 
+#ifdef HALO_RELEASE
+/* port: a release build's message too, and where it was asked from
+(debug.txt's reference address places it in the build): the caller
+goes on with the NULL and crashes, with nothing else to say which
+array and which caller it was. Apart from datum_get, which every object,
+unit and player is read through, thousands of times a tick: its message's
+room on the stack was made at every call, and kept it from being inlined.
+(datum_get ends in the call, so the address is still its caller's.) */
+static void *datum_get_report(
+	struct data_array const *data,
+	long index) __attribute__((noinline, cold));
+static void *datum_get_report(
+	struct data_array const *data,
+	long index)
+{
+	char message[128];
+
+	csprintf(
+		message,
+		"%.32s index #%d (0x%x) is unused or changed (asked from %p)",
+		data->name,
+		index&0xFFFF,
+		index,
+		__builtin_return_address(0));
+	release_assert_failed(message, "c:\\halo\\SOURCE\\memory\\data.c", 412, TRUE);
+
+	return NULL;
+}
+#endif
+
 void *datum_get(
 	struct data_array *data,
 	long index)
@@ -168,22 +198,8 @@ void *datum_get(
 	}
 
 #ifdef HALO_RELEASE
-	/* port: a release build's message too, and where it was asked from
-	(debug.txt's reference address places it in the build): the caller
-	goes on with the NULL and crashes, with nothing else to say which
-	array and which caller it was */
-	{
-		char message[128];
-
-		csprintf(
-			message,
-			"%.32s index #%d (0x%x) is unused or changed (asked from %p)",
-			data->name,
-			index&0xFFFF,
-			index,
-			__builtin_return_address(0));
-		release_assert_failed(message, "c:\\halo\\SOURCE\\memory\\data.c", 412, TRUE);
-	}
+	/* port: (datum_get_report, above) */
+	return datum_get_report(data, index);
 #else
 	match_vassert(
 		"c:\\halo\\SOURCE\\memory\\data.c",
@@ -195,9 +211,9 @@ void *datum_get(
 			data->name,
 			index&0xFFFF,
 			index));
-#endif
 
 	return NULL;
+#endif
 }
 
 void data_verify(

@@ -400,6 +400,7 @@ void network_game_client_reset_settings_staging(void); /* port: discard partial 
 #include "networking/network_server_manager.h"
 #include "text/unicode.h"
 #include "map_share.h" /* port: port/linux/game/map_share.c */
+#include "tick_catch_up.h" /* port: port/linux/game/tick_catch_up.c */
 #include "custom_edition_cache.h" /* port: port/linux/game/custom_edition_cache.c */
 
 /* ---------- constants */
@@ -1724,7 +1725,8 @@ boolean network_game_client_handle_game_update(
 	sent the update, before this machine's by the way there, so a clock in
 	step is never moved; one behind is, at the next update (once a second at
 	least) */
-	else if (message_packet->game_time > game_time_get() + TICKS_PER_SECOND)
+	/* port: (nor one whose ticks are still to run: tick_catch_up.c) */
+	else if (message_packet->game_time > game_time_get() + tick_catch_up_owed() + TICKS_PER_SECOND)
 	{
 		network_event(
 			"the host's clock is %ld ticks ahead of this machine's; taking its game tick #%ld",

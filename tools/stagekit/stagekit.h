@@ -57,6 +57,8 @@ scenarios place (props.c), and a scenario itself (scenarios/).
 struct stage
 {
 	struct scenario *scenario;
+	/* the players' biped */
+	long biped_handle;
 };
 
 struct stagekit_scenario
@@ -109,12 +111,29 @@ void stage_build(struct stage *stage, struct stagekit_scenario const *scenario);
 /* a player start at position (on what stands there), facing along x */
 void player_start(struct stage *stage, real_point3d const *position);
 
+/* a biped of the players' kind, nobody's, at position, facing along x */
+void prop_biped(struct stage *stage, real_point3d const *position);
+
 /* a model that draws nothing (one node, region and permutation), made once */
 long prop_empty_model(void);
 
 /* a scenery box standing at position (bounds in its own space), solid to anything */
 void prop_obstacle(struct stage *stage, char const *name, real_rectangle3d const *bounds,
 	real_point3d const *position);
+
+/* a piece of equipment no unit takes (a powerup of no type) dropped at position:
+it falls, comes to rest on what is under it and lies there */
+void prop_equipment(struct stage *stage, real_point3d const *position);
+
+/* scenery the cues call name, of the empty model and with nothing solid, at position */
+void prop_named_scenery(struct stage *stage, char const *name, real_point3d const *position);
+
+/* an animation for it (scenery_animation_start <object> <graph_name> <animation_name>):
+it rises rise in seconds */
+void prop_scenery_animation(char const *graph_name, char const *animation_name, real rise, real seconds);
+
+/* a place the cues call name (object_teleport <object> <name>), facing yaw */
+void place_flag(struct stage *stage, char const *name, real_point3d const *position, real yaw);
 
 /* a platform (bounds in its own space) at position that rises rise in seconds
 when its position is set to 1 (device_set_position <name> 1) and comes down

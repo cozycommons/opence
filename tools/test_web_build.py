@@ -11,6 +11,7 @@ Needs no Emscripten: the graph is generated with a stand-in for emcc.
 
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -33,12 +34,12 @@ def in_the_repository(monkeypatch):
     monkeypatch.chdir(ROOT)
 
 
-def graph(release=False, emcc="/opt/emsdk/upstream/emscripten/emcc"):
+def graph(release=False, emcc="/opt/emsdk/upstream/emscripten/emcc", pgo="use"):
     """build.ninja's web part, as configure.py writes it, its long lines
     joined again"""
     out = io.StringIO()
     sln = SimpleNamespace(build_dir=Path("build"), web_emcc=emcc, port_release=release, port_profile=False,
-                          compiler_launcher=None)
+                          port_pgo=pgo, compiler_launcher=None)
     web_build.generate_web_build(ninja_syntax.Writer(out), sln)
     return re.sub(r" \$\n +", " ", out.getvalue()).replace("\\", "/")
 
@@ -94,6 +95,65 @@ def test_the_platform_layer_leaves_out_what_a_browser_has_not():
     # the C library's side keeps its own ABI (no MSVC semantics header)
     assert "msvc_semantics" not in compile_flags(text, "port/web/src/web_net.c")
     assert "platform_msvc_semantics.h" in compile_flags(text, "port/linux/src/d3d8_gl.c")
+
+
+def emscripten(folder, clang):
+    """a stand-in emcc (its path), whose LLVM's clang is of the version clang; None: em-config names a folder without
+    one"""
+    tools, llvm = folder / "emscripten", folder / "bin"
+    tools.mkdir()
+    llvm.mkdir()
+    # (what the real ones print; .py, which web_build_support.py runs with this Python on any system)
+    (tools / "emcc.py").write_text("print('emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) "
+                                   "6.0.10 (0123abc)')\n", encoding="ascii")
+    (tools / "em-config.py").write_text(f"import sys\nassert sys.argv[1:] == ['LLVM_ROOT']\nprint({str(llvm)!r})\n",
+                                        encoding="utf-8")
+    if clang:
+        said = f"echo clang version {clang}.0.0git"
+        name, text = ("clang.bat", f"@{said}\n") if os.name == "nt" else ("clang", f"#!/bin/sh\n{said}\n")
+        (llvm / name).write_text(text, encoding="ascii")
+        (llvm / name).chmod(0o755)
+    return str(tools / "emcc.py")
+
+
+@pytest.mark.parametrize("clang, says", [(21, "is clang 21"), (None, "no clang found")], ids=["too-old", "missing"])
+def test_a_clang_that_cannot_read_the_profile_goes_without(tmp_path, capsys, clang, says):
+    text = graph(release=True, emcc=emscripten(tmp_path, clang))
+    assert "-fprofile-use" not in text and "web_profile" not in text
+    assert says in capsys.readouterr().err
+
+
+def test_without_em_config_the_build_goes_without_the_profile(tmp_path, capsys):
+    assert "web_profile" not in graph(release=True, emcc=str(tmp_path / "emcc"))
+    assert "no clang found" in capsys.readouterr().err
+
+
+def test_the_game_is_optimised_with_the_recorded_profile(tmp_path):
+    text = graph(release=True, emcc=emscripten(tmp_path, 22))
+    use = "-fprofile-use=build/web/halo_web.profdata"
+    for source in ("source/units/bipeds.c", "port/linux/game/network_objects.c", "port/linux/src/d3d8_gl.c",
+                   "port/third_party/musl-math/src/sin.c"):
+        assert use in compile_flags(text, source).split(), source
+    # made before anything is compiled with it, from the Linux build's
+    assert "build build/web/halo_web.profdata: web_profile pgo/halo_linux.profdata" in text
+    assert re.search(r"^build build/web/obj/source/units/bipeds\.o: web_cc [^\n]* build/web/halo_web\.profdata", text, re.M)
+    assert "profile" not in compile_flags(graph(release=True, pgo="off"), "source/units/bipeds.c")
+
+
+def test_the_profile_leaves_out_what_its_training_never_ran():
+    from tools.web_build_support import played_functions
+
+    def record(name, *counts, tail=""):
+        return "\n".join([name, "# Func Hash:", "7", "# Num Counters:", str(len(counts)), "# Counter Values:",
+                          *map(str, counts)]) + tail
+
+    never, run = record("never_run", 0, 0), record("source/a.c;partly_run", 0, 5)
+    valued = record("indirect_caller", 3, tail="\n# Num Value Kinds:\n1\n# ValueKind = IPVK_IndirectCallTarget:\n0")
+    header = "# IR level Instrumentation Flag\n:ir\n"
+    # (the first record holds the file's kind, which stays when its function goes)
+    assert played_functions(header + "\n\n".join([never, run, never, valued]) + "\n") == \
+        "\n\n".join([":ir", run, valued + "\n"]) + "\n"
+    assert played_functions(header + "\n\n".join([run, never])) == header + run + "\n"
 
 
 def test_the_link_makes_the_memory_the_window_needs():
