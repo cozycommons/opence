@@ -8717,7 +8717,13 @@ static BOOL vertex_array_cache_use(const struct vertex_shader_object *declaratio
 }
 #endif
 
-static void setup_streams(unsigned long first, unsigned long count)
+/* setup_streams, and when every stream comes from the mirror the attributes
+may start back vertices before first: an indexed draw's indices then need not
+be rebased by their smallest, and the draw has the same vertex array whatever
+its smallest index is (D3DDevice_DrawIndexedVertices). The vertices before
+first are only pointed at, never read: no index is below the smallest.
+Returns back if the attributes start there, else 0: they start at first. */
+static unsigned long setup_streams_from(unsigned long first, unsigned long count, unsigned long back)
 {
 	struct vertex_shader_object *declaration = device.vertex_shader;
 	GLuint stream_buffers[16];
@@ -8774,6 +8780,20 @@ static void setup_streams(unsigned long first, unsigned long count)
 			if (placed[index])
 				streams |= 1UL << index;
 		}
+		/* (not back: a stream is not the mirror's, or its vertices before
+		first are not in the same buffer of the mirror) */
+		if (total || !streams)
+			back = 0;
+		for (index = 0; index < 16 && back; index++)
+		{
+			if (placed[index] && stream_offsets[index] < back * device.streams[index].stride)
+				back = 0;
+		}
+		for (index = 0; index < 16 && back; index++)
+		{
+			if (placed[index])
+				stream_offsets[index] -= back * device.streams[index].stride;
+		}
 		if (!total && streams && vertex_array_cache_use(declaration, streams, stream_buffers, stream_offsets))
 		{
 			for (index = 0; index < declaration->element_count; index++)
@@ -8788,10 +8808,12 @@ static void setup_streams(unsigned long first, unsigned long count)
 				if (!enabled[index])
 					state_attribute_constant(index, declaration->packed_mask & (1UL << index) ? NULL : device.attributes[index]);
 			}
-			return;
+			return back;
 		}
 		vertex_array_cache_bind(NULL);
 	}
+#else
+	back = 0;
 #endif
 	stream_reserve(total);
 	for (index = 0; index < declaration->element_count; index++)
@@ -8865,6 +8887,12 @@ static void setup_streams(unsigned long first, unsigned long count)
 		if (!enabled[index])
 			state_attribute_value(index, declaration->packed_mask & (1UL << index) ? NULL : device.attributes[index]);
 	}
+	return back;
+}
+
+static void setup_streams(unsigned long first, unsigned long count)
+{
+	setup_streams_from(first, count, 0);
 }
 
 static GLenum primitive_mode(D3DPRIMITIVETYPE type)

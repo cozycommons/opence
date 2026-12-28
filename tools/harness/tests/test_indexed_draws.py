@@ -30,6 +30,10 @@ def has_the_setting(root=ROOT):
     return "debug.gpu_stable_vertex_arrays" in text(root, RENDERER)
 
 
+def has_streams_from(root=ROOT):
+    return "setup_streams_from(" in text(root, RENDERER)
+
+
 def constants(root=ROOT):
     """the values and types the scenes share with the renderer"""
     renderer = text(root, RENDERER)
@@ -41,6 +45,8 @@ def constants(root=ROOT):
     lines += [f"#define {name} {value}"
               for name, value in re.findall(r"^\s*(D3DPT_\w+) = (\w+),", text(root, "port/include/xdk/xdk_pdb.h"), re.M)]
     lines += [structure(renderer, "vertex_element"), structure(renderer, "attribute_pointer")]
+    if has_streams_from(root):
+        lines.append("#define SETUP_STREAMS_FROM 1")
     return "\n".join(lines) + "\n"
 
 
@@ -62,7 +68,7 @@ def code(root=ROOT):
     parts += [function(renderer, "attribute_format"), function(renderer, "stream_has_colors")]
     parts.append(region("#define VERTEX_ARRAY_CACHE_SLOTS", "vertex_array_cache_use"))
     parts.append(function(renderer, "xgpu_gl_state_invalidate"))
-    if "setup_streams_from(" in renderer:
+    if has_streams_from(root):
         parts.append(function(renderer, "setup_streams_from"))
     parts += [function(renderer, "setup_streams"), function(renderer, "primitive_mode")]
     # (quad_indices to draw_sequential_quads, with the conditions between them that choose the build's variant)
@@ -78,6 +84,7 @@ def case(source, name):
 
 STABLE = ["draws-stable", "switched"] if has_the_setting() else []
 with_the_setting = pytest.mark.skipif(not has_the_setting(), reason="the renderer has no debug.gpu_stable_vertex_arrays")
+with_streams_from = pytest.mark.skipif(not has_streams_from(), reason="the renderer has no setup_streams_from")
 
 
 @pytest.mark.parametrize("name", ["draws"] + STABLE)
@@ -109,12 +116,27 @@ def test_arrays_made_again_keep_their_vertex_arrays():
     assert on["buffer-writes"] <= off["buffer-writes"] + 10, (off, on)
 
 
-@with_the_setting
+@with_streams_from
+def test_attributes_started_back_read_the_same_vertices():
+    """setup_streams_from: attributes started back by the smallest index, and the indices as they are"""
+    status, output = case(code(), "stepped-back")
+    assert status == 0, output
+
+
+@with_streams_from
 def test_indices_as_they_are_need_the_attributes_stepped_back():
     """(negative control) the attributes left at the smallest index read other vertices"""
     wrong = mutated(code(), "\t\t\t\tstream_offsets[index] -= back * device.streams[index].stride;", "\t\t\t\t;")
-    status, output = case(wrong, "draws-stable")
+    status, output = case(wrong, "stepped-back")
     assert status == CHECK_FAILED and "does not read" in output, output
+
+
+@with_streams_from
+def test_attributes_step_back_only_with_every_stream_from_the_mirror():
+    """(negative control) a stream uploaded for the draw begins at the smallest index: no vertices before it"""
+    wrong = mutated(code(), "\t\tif (total || !streams)\n\t\t\tback = 0;", "\t\tif (!streams)\n\t\t\tback = 0;")
+    status, output = case(wrong, "stepped-back")
+    assert status == CHECK_FAILED, output
 
 
 @with_the_setting
@@ -125,11 +147,11 @@ def test_the_restart_index_is_never_sent_as_it_is():
     assert status == CHECK_FAILED and "primitive restart" in output, output
 
 
-@with_the_setting
+@with_streams_from
 def test_attributes_do_not_step_back_out_of_their_buffer():
     """(negative control) vertices before the smallest index that lie in the mirror's buffer before this one"""
     wrong = mutated(code(), "if (placed[index] && stream_offsets[index] < back * device.streams[index].stride)", "if (0)")
-    status, output = case(wrong, "draws-stable")
+    status, output = case(wrong, "stepped-back")
     assert status == CHECK_FAILED and "outside its buffer" in output, output
 
 

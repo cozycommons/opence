@@ -53,7 +53,7 @@ typedef long GLintptr;
 #endif
 
 /* STREAM_BUFFER_RING, XGPU_VERTEX_ATTRIBUTE_COUNT, the D3DVSDT_ and D3DPT_ values, struct vertex_element and struct
-attribute_pointer, from the sources */
+attribute_pointer, from the sources; SETUP_STREAMS_FROM if the renderer has that function */
 #include "constants.inc"
 
 /* (the frame's own buffers, which only an upload without memory for another is given) */
@@ -932,6 +932,69 @@ int main(int argc, char **argv)
 		}
 		return 0;
 	}
+#ifdef SETUP_STREAMS_FROM
+	CASE("stepped-back")
+	{
+		/* setup_streams_from itself: the attributes started back by an array's smallest index, the indices as they are
+		read the vertices the rebased ones read from the smallest on. Back only when every stream is the mirror's and
+		the vertices before the smallest are in the same buffer of it */
+		unsigned long index, pass, at, stepped = 0;
+
+		for (frame = 0; frame < 60; frame++)
+		{
+			for (index = 0; index < STRUCTURE; index++)
+			{
+				unsigned long lowest = (frame * 37 + index * 131) % 2400;
+
+				array_fill(&structure[index], lowest, lowest + 400 + index * 30);
+			}
+			for (pass = 0; pass < 4; pass++)
+			{
+				for (index = 0; index < STRUCTURE; index++)
+				{
+					const struct array *array = &structure[index];
+					unsigned long minimum = 0xffff, maximum = 0, back, offset;
+					WORD *sent = malloc(array->count * sizeof(WORD));
+
+					CHECK(sent, "memory for the indices sent");
+					if (pass == 0)
+						streams_set(&declaration_two, vertices_wide, 28, vertices_second, 8, (index % 3) * 16);
+					else if (pass == 1)
+						streams_set(&declaration_one, vertices_wide, 28, NULL, 0, 0);
+					else if (pass == 2)
+						streams_set(&declaration_color, vertices_color, 16, NULL, 0, 0);
+					else
+						streams_set(&declaration_one, vertices_across, 28, NULL, 0, 0);
+					for (at = 0; at < array->count; at++)
+					{
+						if (array->indices[at] < minimum)
+							minimum = array->indices[at];
+						if (array->indices[at] > maximum)
+							maximum = array->indices[at];
+					}
+					prepare_draw(FALSE);
+					back = setup_streams_from(device.base_vertex_index + minimum, maximum - minimum + 1, minimum);
+					CHECK(back == (pass < 2 ? minimum : 0), "pass %lu: the attributes start %lu vertices back for a smallest index of %lu",
+						pass, back, minimum);
+					stepped += back != 0;
+					for (at = 0; at < array->count; at++)
+						sent[at] = (WORD)(array->indices[at] - (back ? 0 : minimum));
+					offset = index_upload(sent, array->count * sizeof(WORD));
+					free(sent);
+					state_element_array_buffer(device.index_buffer);
+					expect(GL_TRIANGLES, array->count);
+					for (at = 0; at < array->count; at++)
+						expected.vertices[at] = device.base_vertex_index + array->indices[at];
+					glDrawElements(GL_TRIANGLES, (GLsizei)array->count, GL_UNSIGNED_SHORT, (const void *)offset);
+					expect_drawn();
+				}
+			}
+			frame_end();
+		}
+		CHECK(stepped > 60 * STRUCTURE, "draws with their attributes started back: %lu", stepped);
+		return 0;
+	}
+#endif
 	if (!strcmp(case_name, "calls") || !strcmp(case_name, "calls-stable"))
 	{
 		/* the browser's calls for a frame while the camera moves, once the caches have what stays */
