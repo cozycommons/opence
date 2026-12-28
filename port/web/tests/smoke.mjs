@@ -15,6 +15,7 @@ import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { click, newPage } from './test_browser.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -37,7 +38,7 @@ try {
   browser = await chromium.launch({
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
   });
-  const page = await browser.newPage();
+  const page = await newPage(browser);
   // Local browser checks must not wait for the public analytics service.
   await page.route('https://nexus.mrbruh.com/**', (route) =>
     route.fulfill({ contentType: 'text/javascript', body: '', headers: { 'Access-Control-Allow-Origin': '*' } }));
@@ -67,7 +68,7 @@ try {
   });
   await page.reload();
   await page.waitForFunction(() => !document.querySelector('#play').disabled, null, { timeout: 60000 });
-  await page.click('#play');
+  await click(page, '#play');
   const started = Date.now();
   while (!log.some((line) => /couldn't find map 'ui'/.test(line)) && Date.now() - started < 120000) await sleep(500);
   if (!log.some((line) => /data root: \/data/.test(line))) fail('the game did not mount the storage at /data');

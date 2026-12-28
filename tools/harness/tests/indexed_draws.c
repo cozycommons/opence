@@ -1,7 +1,7 @@
 /* The web build's draws from the game's vertex streams, made by the renderer's own functions (d3d8_gl.c:
 D3DDevice_DrawIndexedVertices, D3DDevice_DrawVertices, setup_streams, the vertex arrays, the kept index arrays, the
 uploads and the GL state they keep), for scenes made here: arrays that stay, arrays made again each frame, several passes
-over each, unindexed quads, streams the mirror has and streams it has not.
+over each, unindexed quads and triangles from many first vertices, streams the mirror has and streams it has not.
 
 Built two ways. For tools/harness (test_indexed_draws.py) the GL is one of this file's: it keeps every buffer's bytes and
 every vertex array's pointers, holds each draw to WebGL's rules, checks that each vertex a draw reads is the one Direct3D
@@ -385,7 +385,7 @@ static BOOL mirror_range(unsigned long address, unsigned long size, GLuint *buff
 
 /* ---------- the scenes' vertices */
 
-enum { VERTICES = 4000, MANY_VERTICES = 65536, ACROSS_FIRST = 100 };
+enum { VERTICES = 4000, MANY_VERTICES = 65536, ACROSS_FIRST = 100, CELL_VERTICES = 16384, CELLS = 12 };
 
 /* position, colour (four floats) | two floats | position, D3DCOLOR | position */
 static struct vertex_shader_object declaration_two =
@@ -406,9 +406,11 @@ static struct vertex_shader_object declaration_plain =
 };
 
 /* in the mirror: the wide vertices and their second stream; wide vertices whose first ACROSS_FIRST are the end of the
-first segment and the rest the start of the second; many plain ones. Not in it: vertices with a D3DCOLOR (a stream the
-renderer uploads, its colours' bytes turned), and many plain ones for the quads */
-static unsigned char *vertices_wide, *vertices_second, *vertices_across, *vertices_many, *vertices_color, *vertices_quads;
+first segment and the rest the start of the second; many plain ones; plain ones that are a quad for each four, which
+the cells draw their parts of. Not in it: vertices with a D3DCOLOR (a stream the renderer uploads, its colours' bytes
+turned), and many plain ones for the quads */
+static unsigned char *vertices_wide, *vertices_second, *vertices_across, *vertices_many, *vertices_cells, *vertices_color,
+	*vertices_quads;
 static unsigned long seed = 20261228;
 
 static unsigned long random_number(void)
@@ -446,6 +448,7 @@ static void vertices_new(void)
 	vertices_second = mirror_memory + 0x40000;
 	vertices_across = mirror_memory + SEGMENT_BYTES - ACROSS_FIRST * 28;
 	vertices_many = mirror_memory + SEGMENT_BYTES + 0x20000;
+	vertices_cells = mirror_memory + 0x50000;
 	vertices_color = other_memory + 0x100;
 	vertices_quads = other_memory + 0x20000;
 	for (v = 0; v < VERTICES; v++)
@@ -473,6 +476,15 @@ static void vertices_new(void)
 		/* (a quad for each four, in a grid of 128 by 128) */
 		put_floats(vertices_quads + v * 12, -0.96f + 0.015f * ((float)(quad % 128) + 0.8f * corners[v % 4][0]),
 			-0.96f + 0.015f * ((float)(quad / 128) + 0.8f * corners[v % 4][1]), 0.0f, 0.0f, 3);
+	}
+	for (v = 0; v < CELL_VERTICES; v++)
+	{
+		static const float corners[4][2] = { { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }, { 0.0f, 1.0f } };
+		unsigned long quad = v / 4;
+
+		/* (a quad for each four, in a grid of 128 by 32) */
+		put_floats(vertices_cells + v * 12, -0.96f + 0.015f * ((float)(quad % 128) + 0.8f * corners[v % 4][0]),
+			-0.96f + 0.06f * ((float)(quad / 128) + 0.8f * corners[v % 4][1]), 0.0f, 0.0f, 3);
 	}
 	/* (what a register the declaration leaves out reads) */
 	put_floats((unsigned char *)device.attributes[0], 0.0f, 0.0f, 0.0f, 1.0f, 4);
@@ -820,6 +832,23 @@ static void frame_end(void)
 	device.frame++;
 }
 
+/* unindexed draws of parts of one buffer of the mirror's, from other first vertices each frame, as the game draws its
+detail objects a cell at a time: quads, quads whose first vertex is not the first of a quad of the buffer's, triangles,
+and quads that end at and just past the last index the buffer written once has */
+static void frame_cells(unsigned long frame)
+{
+	unsigned long cell;
+
+	streams_set(&declaration_plain, vertices_cells, 12, NULL, 0, 0);
+	for (cell = 0; cell < CELLS; cell++)
+		draw_quads(((frame * 5 + cell * 331) % 3900) * 4, 4 * (6 + cell));
+	draw_quads(((frame * 3) % 3000) * 4 + 2, 40);
+	draw_triangles(((frame * 7) % 4000) * 4 + 1, 60);
+	draw_triangles(0, 12);
+	streams_set(&declaration_plain, vertices_many, 12, NULL, 0, 0);
+	draw_quads(65132 + 4 * (frame % 2), 400);
+}
+
 /* a frame of every kind of draw. Moving, the structure's arrays are made again, from another smallest index each */
 static void frame_draw(unsigned long frame, BOOL moving)
 {
@@ -887,6 +916,7 @@ static void frame_draw(unsigned long frame, BOOL moving)
 		streams_set(&declaration_plain, vertices_quads, 12, NULL, 0, 0);
 		draw_quads(0, 65532);
 	}
+	frame_cells(frame);
 	frame_end();
 }
 
@@ -1013,16 +1043,24 @@ int main(int argc, char **argv)
 			frame_end();
 		}
 		CHECK(stepped > 60 * STRUCTURE, "draws with their attributes started back: %lu", stepped);
+		/* a stream without a stride: its attributes start at the same place whatever the first vertex is, so they
+		are never started back, and the indices are rebased as before */
+		streams_set(&declaration_plain, vertices_many, 0, NULL, 0, 0);
+		prepare_draw(FALSE);
+		CHECK(setup_streams_from(40, 1, 40) == 0, "a stream without a stride has its attributes started back");
 		return 0;
 	}
 #endif
-	if (!strcmp(case_name, "calls") || !strcmp(case_name, "calls-stable"))
+	if (!strcmp(case_name, "calls") || !strcmp(case_name, "calls-stable") || !strcmp(case_name, "cells") ||
+		!strcmp(case_name, "cells-stable"))
 	{
-		/* the browser's calls for a frame while the camera moves, once the caches have what stays */
+		/* the browser's calls for a frame while the camera moves, once the caches have what stays: of the whole scene,
+		or of its unindexed draws alone */
 		enum { FIRST = 100, FRAMES = 300 };
 		unsigned long calls = 0, made = 0, deleted = 0, writes = 0, most_deleted = 0;
+		BOOL cells = !strncmp(case_name, "cells", 5);
 
-		setting_stable = !strcmp(case_name, "calls-stable");
+		setting_stable = !strcmp(case_name, "calls-stable") || !strcmp(case_name, "cells-stable");
 		for (frame = 0; frame < FRAMES; frame++)
 		{
 			unsigned long deleted_before = arrays_deleted;
@@ -1034,7 +1072,15 @@ int main(int argc, char **argv)
 				deleted = arrays_deleted;
 				writes = buffer_writes;
 			}
-			frame_draw(frame, TRUE);
+			if (cells)
+			{
+				frame_cells(frame);
+				frame_end();
+			}
+			else
+			{
+				frame_draw(frame, TRUE);
+			}
 			if (frame >= FIRST && arrays_deleted - deleted_before > most_deleted)
 				most_deleted = arrays_deleted - deleted_before;
 		}

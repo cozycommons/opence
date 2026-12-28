@@ -261,9 +261,20 @@ ways: with the draw path's functions (`port/linux/src/d3d8_gl.c`, from a Direct3
 draw to the GL) as the revision named has them, as this tree has them, and as
 this tree has them with `debug.gpu_stable_vertex_arrays` on. A headless Chromium
 with software graphics draws the same scenes with each, and every frame's pixels
-must be equal; two builds with a deliberate fault must differ. It compares the
+must be equal; builds with a deliberate fault, one for each way the setting
+changes a draw, must differ. It compares the
 draw path alone, with shaders of its own: the game's pictures need the game's
 data, which no test here has.
+
+Every browser test opens its pages through `port/web/tests/test_browser.mjs`.
+On a machine whose test browsers must be held to something (one a person is
+using too: the game takes pointer lock on a click in its picture, and a locked
+pointer there is that person's mouse), set `TEST_BROWSER_INIT_SCRIPT` to a
+script that every page and frame then runs before its own, and
+`TEST_BROWSER_READY` to a JavaScript expression that is true in a page where
+that script took hold. A test whose script cannot be read opens no page, and a
+page where the expression is not true is sent no click: either fails the test.
+With neither set, the tests run as before.
 
 The smoke, rooms and internet browser tests answer the optional public
 analytics script with empty JavaScript. Their local page checks therefore
