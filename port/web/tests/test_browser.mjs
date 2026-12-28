@@ -10,7 +10,8 @@
 //                                       where that script took hold
 //
 // With neither set, nothing changes. A test opens its pages with newPage, and
-// calls ready before it sends a page a click or a key (click does both). It
+// calls ready before it sends a page a click or a key (click and fill do
+// both). It
 // stops, with no page opened and no click sent, when the script cannot be
 // read or the expression is not true: a guard that is asked for and missing
 // fails the test, it is never skipped.
@@ -78,4 +79,10 @@ export async function ready(page, environment = process.env) {
 export async function click(page, selector, options = {}, environment = process.env) {
   await ready(page, environment);
   await page.click(selector, options);
+}
+
+// Text typed into a field of the page, which is keys sent to it.
+export async function fill(page, selector, value, options = {}, environment = process.env) {
+  await ready(page, environment);
+  await page.fill(selector, value, options);
 }
