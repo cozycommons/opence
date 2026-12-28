@@ -6181,6 +6181,7 @@ static GLuint feedback_copy(struct xgpu_render_target *target)
 	}
 	if (copied_texture != target->texture || copied_written != target->written)
 	{
+		frame_count(_frame_count_feedback_copies, 1)
 		copy_level_by_blit(target->texture, copy, 0, copy_width, copy_height);
 		copied_texture = target->texture;
 		copied_written = target->written;

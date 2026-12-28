@@ -71,6 +71,9 @@ enum frame_count
 	_frame_count_explosions,
 	/* draws of an effect gone without while its program links (d3d8_gl.c) */
 	_frame_count_draws_left_out,
+	/* copies of a whole render target, each for a draw that samples the
+	target it draws into (d3d8_gl.c: feedback_copy) */
+	_frame_count_feedback_copies,
 	NUMBER_OF_FRAME_COUNTS
 };
 
