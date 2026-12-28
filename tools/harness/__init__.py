@@ -76,6 +76,11 @@ def mutated(text, before, after):
 _directory = tempfile.TemporaryDirectory(prefix="halo-harness-")
 
 
+# The game's ABI and its arithmetic: floats in SSE registers, as its builds have them. Some distributions' clang (Debian's,
+# Ubuntu's) takes -m32 for a processor without SSE, whose x87 registers keep more digits than a float: comparisons that
+# are exact in the game then fail.
+ABI_FLAGS = ("-m32", "-msse2", "-mfpmath=sse")
+
 CHECK_FAILED = 1  # a case's exit status when a CHECK fails (harness.h)
 
 
@@ -88,8 +93,8 @@ def build(test, generated, sources=(), flags=()):
         (work / name).write_text(text, encoding="utf-8")
     # Windows asks to elevate a program whose name contains "update", "setup" or "install".
     executable = work / ("case.exe" if os.name == "nt" else "case")
-    command = [os.environ.get("CC", "clang"), "-m32", "-std=gnu99", "-O2", "-Wall", "-Werror", "-Wno-unused-function",
-               "-Wno-unused-variable", *flags, "-I", str(HARNESS / "include"), "-I", str(work),
+    command = [os.environ.get("CC", "clang"), *ABI_FLAGS, "-std=gnu99", "-O2", "-Wall", "-Werror",
+               "-Wno-unused-function", "-Wno-unused-variable", *flags, "-I", str(HARNESS / "include"), "-I", str(work),
                str(HARNESS / "tests" / f"{test}.c"), *(str(work / source) for source in sources), "-o", str(executable)]
     # MSVC's runtime includes maths; there is no separate m.lib on Windows.
     if os.name == "nt":
