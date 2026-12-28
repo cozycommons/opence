@@ -5,15 +5,16 @@
 // (needs emcc, python3 with pytest, and Playwright where Node finds it:
 // .github/workflows/build.yml). tools/harness/tests/indexed_draws.c makes scenes
 // (index arrays that stay and arrays made again each frame, shaders of several
-// passes, streams from the mirror and uploaded ones, unindexed quads, enough
-// frames to fill the vertex arrays' cache and the kept index arrays') and draws
+// passes, streams from the mirror and uploaded ones, unindexed quads and
+// triangles from many first vertices, enough frames to fill the vertex arrays'
+// cache and the kept index arrays') and draws
 // them with the renderer's own functions between a Direct3D draw and the GL
 // (port/linux/src/d3d8_gl.c), here with WebGL 2 in a headless Chromium with
 // software graphics. Each frame's pixels are read back and hashed. The scenes
 // are built with those functions as they are in the other tree, as they are in
 // this one, and in this one with debug.gpu_stable_vertex_arrays on: every frame
-// must be the same picture in all of them. Two builds with a deliberate fault
-// must not be.
+// must be the same picture in all of them. Builds with a deliberate fault
+// (one for each way the setting changes a draw) must not be.
 //
 // It compares the draw path, not the game: the whole web build cannot draw
 // without the game's data.
@@ -53,7 +54,10 @@ try {
       await fs.writeFile(path.join(otherTree, source), run('git', ['show', `${other}:${source}`], { encoding: 'latin1' }), 'latin1');
     }
   }
-  const hasSetting = (await fs.readFile(path.join(root, RENDERER), 'latin1')).includes('debug.gpu_stable_vertex_arrays');
+  const renderer = await fs.readFile(path.join(root, RENDERER), 'latin1');
+  const hasSetting = renderer.includes('debug.gpu_stable_vertex_arrays');
+  // (unindexed draws that say where their first vertex is)
+  const hasFirstVertices = hasSetting && renderer.includes('(GLint)back, (GLsizei)vertex_count)');
   const variants = [
     { name: `the other (${other})`, tree: otherTree, stable: 0 },
     { name: 'this tree', tree: root, stable: 0 },
@@ -61,6 +65,10 @@ try {
   if (hasSetting) variants.push({ name: 'this tree, debug.gpu_stable_vertex_arrays on', tree: root, stable: 1 });
   variants.push({ name: 'control: indices rebased by one too few', tree: root, stable: 0, fault: 'rebase' });
   if (hasSetting) variants.push({ name: 'control: indices as they are, attributes not stepped back', tree: root, stable: 1, fault: 'step-back' });
+  if (hasFirstVertices) {
+    variants.push({ name: 'control: unindexed triangles from vertex 0 of their buffer', tree: root, stable: 1, fault: 'first' });
+    variants.push({ name: 'control: unindexed quads from the first quad of their buffer', tree: root, stable: 1, fault: 'first-quad' });
+  }
 
   for (const [index, variant] of variants.entries()) {
     const directory = path.join(work, String(index));

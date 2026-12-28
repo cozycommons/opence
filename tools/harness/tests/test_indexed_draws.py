@@ -1,13 +1,13 @@
 """The web build's draws read the vertices Direct3D names, through the renderer's own functions.
 
-indexed_draws.c makes scenes (arrays that stay, arrays made again each frame, several passes, unindexed quads, streams
-the mirror has and has not) and draws them with D3DDevice_DrawIndexedVertices and D3DDevice_DrawVertices as they are in
+indexed_draws.c makes scenes (arrays that stay, arrays made again each frame, several passes, unindexed quads and
+triangles from many first vertices, streams the mirror has and has not) and draws them with D3DDevice_DrawIndexedVertices and D3DDevice_DrawVertices as they are in
 d3d8_gl.c, into a GL that holds each draw to WebGL's rules and checks every vertex it reads. The same file, built for a
 browser, draws the same scenes with WebGL (port/web/tests/pictures.py), which takes its code from here.
 
-debug.gpu_stable_vertex_arrays sends the indices of an array made again each frame as they are, so that its draws keep
-one vertex array: the same vertices must be read with it on, and the browser's calls for a frame are counted with it
-off and on.
+debug.gpu_stable_vertex_arrays sends the indices of an array made again each frame as they are, and starts an unindexed
+draw's attributes at its buffer's vertex 0 wherever its first vertex is, so that such draws keep one vertex array: the
+same vertices must be read with it on, and the browser's calls for a frame are counted with it off and on.
 """
 import re
 import sys
@@ -32,6 +32,11 @@ def has_the_setting(root=ROOT):
 
 def has_streams_from(root=ROOT):
     return "setup_streams_from(" in text(root, RENDERER)
+
+
+def has_first_vertices(root=ROOT):
+    """unindexed draws that say where their first vertex is"""
+    return FAULTS["first"][0] in text(root, RENDERER)
 
 
 def constants(root=ROOT):
@@ -83,6 +88,9 @@ FAULTS = {
     "rebase": ("\t\t\trebased[index] = (WORD)(source[index] - minimum);",
                "\t\t\trebased[index] = (WORD)(source[index] - minimum + 1);"),
     "step-back": ("\t\t\t\tstream_offsets[index] -= back * device.streams[index].stride;", "\t\t\t\t;"),
+    "first": ("\t\tglDrawArrays(primitive_mode(primitive_type), (GLint)back, (GLsizei)vertex_count);",
+              "\t\tglDrawArrays(primitive_mode(primitive_type), 0, (GLsizei)vertex_count);"),
+    "first-quad": ("\t\t\t(const void *)(back / 4 * 6 * sizeof(WORD)));", "\t\t\t(const void *)0);"),
 }
 
 
@@ -182,6 +190,47 @@ def test_a_later_pass_knows_how_the_indices_were_uploaded():
     assert status == CHECK_FAILED and "does not read" in output, output
 
 
+with_first_vertices = pytest.mark.skipif(not has_first_vertices(), reason="the renderer's unindexed draws start at vertex 0")
+
+
+@with_first_vertices
+def test_unindexed_draws_of_one_buffer_keep_one_vertex_array():
+    """a cell's draw each from another first vertex each frame: a vertex array a draw with the setting off, one with it on.
+
+    (The one still made each frame is for the scene's quads that do not start at a quad of the indices written once.)
+    """
+    off, on = calls("cells"), calls("cells-stable")
+    print(f"a frame of the unindexed draws, off: {off}\na frame of the unindexed draws, on: {on}")
+    assert off["vertex-arrays-made"] >= 10, off
+    assert on["vertex-arrays-made"] <= 1 and on["vertex-arrays-deleted"] <= 1, on
+    assert on["calls"] < off["calls"], (off, on)
+    assert on["buffer-writes"] == off["buffer-writes"], (off, on)
+
+
+@with_first_vertices
+@pytest.mark.parametrize("fault", ["first", "first-quad"])
+def test_an_unindexed_draw_says_where_its_first_vertex_is(fault):
+    """(negative control) attributes started at the buffer's vertex 0, and the draw from vertex 0 too"""
+    status, output = case(faulty(fault), "draws-stable")
+    assert status == CHECK_FAILED and "does not read" in output, output
+
+
+@with_first_vertices
+def test_quads_step_back_only_from_the_first_vertex_of_a_quad():
+    """(negative control) the indices written once have a quad for every four vertices from 0 on, and no others"""
+    wrong = mutated(code(), "(device.sequential_quad_buffer && start_vertex % 4 == 0 &&", "(device.sequential_quad_buffer &&")
+    status, output = case(wrong, "draws-stable")
+    assert status == CHECK_FAILED and "does not read" in output, output
+
+
+@with_first_vertices
+def test_quads_step_back_only_within_the_indices_written_once():
+    """(negative control) a draw that ends past the last of them would read indices the buffer does not have"""
+    wrong = mutated(code(), "vertex_count <= SEQUENTIAL_QUAD_VERTICES - start_vertex)))", "1)))")
+    status, output = case(wrong, "draws-stable")
+    assert status == CHECK_FAILED and "indices lie within their buffer" in output, output
+
+
 def test_a_wrong_rebase_is_seen():
     """(negative control) the check sees indices rebased by one too few"""
     status, output = case(faulty("rebase"), "draws")
@@ -196,5 +245,6 @@ if __name__ == "__main__":
         (directory / "under_test.inc").write_text(faulty(sys.argv[4], tree) if len(sys.argv) > 4 else code(tree),
                                                   encoding="utf-8")
     else:
-        for name in ["calls"] + (["calls-stable"] if has_the_setting() else []):
+        for name in ["calls"] + (["calls-stable"] if has_the_setting() else []) + (
+                ["cells", "cells-stable"] if has_first_vertices() else []):
             print(name, calls(name))

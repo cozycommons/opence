@@ -261,7 +261,8 @@ ways: with the draw path's functions (`port/linux/src/d3d8_gl.c`, from a Direct3
 draw to the GL) as the revision named has them, as this tree has them, and as
 this tree has them with `debug.gpu_stable_vertex_arrays` on. A headless Chromium
 with software graphics draws the same scenes with each, and every frame's pixels
-must be equal; two builds with a deliberate fault must differ. It compares the
+must be equal; builds with a deliberate fault, one for each way the setting
+changes a draw, must differ. It compares the
 draw path alone, with shaders of its own: the game's pictures need the game's
 data, which no test here has.
 

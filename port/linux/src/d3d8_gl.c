@@ -9030,19 +9030,50 @@ void WINAPI D3DDevice_SetIndices(D3DIndexBuffer *index_data, UINT base_vertex_in
 	D3D__IndexData = index_data ? (WORD *)index_data->Data : NULL;
 }
 
+#ifdef HALO_WEB
+static BOOL index_arrays_as_they_are(void);
+#endif
+
 void WINAPI D3DDevice_DrawVertices(D3DPRIMITIVETYPE primitive_type, UINT start_vertex, UINT vertex_count)
 {
+	unsigned long back = 0;
+
 	if (!vertex_count || !prepare_draw(FALSE))
 		return;
 	trace_draw("draw", primitive_type, vertex_count, NULL);
-	setup_streams(start_vertex, vertex_count);
-	if (primitive_type == D3DPT_QUADLIST)
+#ifdef HALO_WEB
+	/* A draw's attributes start at its first vertex, so the draws of one
+	buffer from different first vertices (a cell of detail objects each, a part
+	of the dynamic vertices each) have a vertex array each
+	(vertex_array_cache). With debug.gpu_stable_vertex_arrays the attributes
+	start at the buffer's vertex 0 and the draw says where its first is, when
+	every stream is the mirror's: one vertex array for them all. Quads are
+	drawn with the indices written once (create_sequential_quad_buffer), which
+	have a quad for every four vertices from 0 on: from the first vertex's own
+	quad there, if it is one of them and the draw ends within them. */
+	if (start_vertex && index_arrays_as_they_are() && (primitive_type != D3DPT_QUADLIST ||
+		(device.sequential_quad_buffer && start_vertex % 4 == 0 &&
+		start_vertex <= SEQUENTIAL_QUAD_VERTICES && vertex_count <= SEQUENTIAL_QUAD_VERTICES - start_vertex)))
 	{
-		draw_sequential_quads(vertex_count);
+		back = start_vertex;
 	}
+#endif
+	back = setup_streams_from(start_vertex, vertex_count, back);
+	if (primitive_type != D3DPT_QUADLIST)
+	{
+		glDrawArrays(primitive_mode(primitive_type), (GLint)back, (GLsizei)vertex_count);
+	}
+#ifdef HALO_WEB
+	else if (back)
+	{
+		state_element_array_buffer(device.sequential_quad_buffer);
+		glDrawElements(GL_TRIANGLES, (GLsizei)(vertex_count / 4 * 6), GL_UNSIGNED_SHORT,
+			(const void *)(back / 4 * 6 * sizeof(WORD)));
+	}
+#endif
 	else
 	{
-		glDrawArrays(primitive_mode(primitive_type), 0, (GLsizei)vertex_count);
+		draw_sequential_quads(vertex_count);
 	}
 	gl_check_errors("draw");
 }

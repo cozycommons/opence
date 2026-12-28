@@ -1517,7 +1517,8 @@ static const struct config_setting config_settings[] =
 		_environment_set_is_true, _platform_web,
 		"An experiment: the indices of an array the game makes again each frame go\n"
 		"to the browser as they are, not less their smallest, so that its draws\n"
-		"keep one vertex array while the camera moves." },
+		"keep one vertex array while the camera moves; draws without indices\n"
+		"from different first vertices of one buffer keep one too." },
 	{ "debug.gpu_trace_frame", _config_integer, "-1", "HALO_GPU_TRACE", _environment_value, _platform_all,
 		"Log every draw of this frame; -1 none." },
 	{ "debug.gpu_trace_constants", _config_boolean, "false", "HALO_GPU_TRACE_CONSTANTS", _environment_set_is_true, _platform_all,
