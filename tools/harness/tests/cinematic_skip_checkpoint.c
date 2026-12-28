@@ -7,6 +7,8 @@ next frame's start (main_saving_map_private).
 */
 
 #include "harness.h"
+/* (the main loop's timers and counters, which count nothing here) */
+#include "../../../port/linux/include/frame_costs.h"
 
 #define csmemset memset
 #define TAG_STRING_LENGTH 31
