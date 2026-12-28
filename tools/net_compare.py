@@ -454,6 +454,7 @@ def copy_environment(copy, address, broadcast, test, seed, args, extra):
         "HALO_DISCORD_APPLICATION": "",
         "HALO_UPDATE_AUTO": "false",
         "HALO_NETWORK_TEST": test,
+        "HALO_NETWORK_TEST_LOG": "1",
         "HALO_NETWORK_TEST_START": str(args.start),
         "HALO_TEST_INPUT": f"bot:{seed}",
         # (a safety: the tool stops the copies itself)
