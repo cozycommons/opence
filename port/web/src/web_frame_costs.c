@@ -335,6 +335,8 @@ static struct
 	__typeof__(halo_glGenerateMipmap) GenerateMipmap;
 	__typeof__(halo_glBufferData) BufferData;
 	__typeof__(halo_glBufferSubData) BufferSubData;
+	__typeof__(halo_glGenVertexArrays) GenVertexArrays;
+	__typeof__(halo_glDeleteVertexArrays) DeleteVertexArrays;
 	__typeof__(halo_glReadPixels) ReadPixels;
 	__typeof__(halo_glGetError) GetError;
 	__typeof__(halo_glCheckFramebufferStatus) CheckFramebufferStatus;
@@ -512,6 +514,20 @@ static GLenum counted_CheckFramebufferStatus(GLenum target)
 	return status;
 }
 
+/* (not in the frame's record, which has no room: running totals in the
+page's words, whether or not the frames are recorded) */
+static void counted_GenVertexArrays(GLsizei count, GLuint *arrays)
+{
+	web_shared[_web_vertex_arrays_made] += (int32_t)count;
+	gl.GenVertexArrays(count, arrays);
+}
+
+static void counted_DeleteVertexArrays(GLsizei count, const GLuint *arrays)
+{
+	web_shared[_web_vertex_arrays_deleted] += (int32_t)count;
+	gl.DeleteVertexArrays(count, arrays);
+}
+
 static void counted_DrawArrays(GLenum mode, GLint first, GLsizei count)
 {
 	count_draw(mode, count);
@@ -542,6 +558,8 @@ void frame_costs_wrap_gl(void)
 	COUNT(GenerateMipmap)
 	COUNT(BufferData)
 	COUNT(BufferSubData)
+	COUNT(GenVertexArrays)
+	COUNT(DeleteVertexArrays)
 	COUNT(ReadPixels)
 	COUNT(GetError)
 	COUNT(CheckFramebufferStatus)
