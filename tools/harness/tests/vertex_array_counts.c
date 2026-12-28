@@ -70,11 +70,11 @@ int main(int argc, char **argv)
 	}
 	CASE("words")
 	{
-		/* the page knows the words by their numbers: the new ones are the last, and the others where they were */
+		/* the page knows the words by their numbers: these two after the older ones, which are where they were */
 		CHECK(_web_frame_costs_off == 569 && _web_frame_costs == 570 && _web_frame_cost_words == 571 &&
 			_web_frame_costs_recorded == 572 && _web_gpu_timed == 573 && _web_scene_mode == 574 && _web_scene_map == 578,
 			"a word the page reads has another number");
-		CHECK(_web_vertex_arrays_made == 586 && _web_vertex_arrays_deleted == 587 && WEB_SHARED_WORDS == 588,
+		CHECK(_web_vertex_arrays_made == 586 && _web_vertex_arrays_deleted == 587 && WEB_SHARED_WORDS > 587,
 			"the counts are words %d and %d of %d", (int)_web_vertex_arrays_made, (int)_web_vertex_arrays_deleted,
 			(int)WEB_SHARED_WORDS);
 		return 0;

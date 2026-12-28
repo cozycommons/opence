@@ -81,7 +81,14 @@ enum
 	has no such words: a page must know which build it reads */
 	_web_vertex_arrays_made = _web_scene_map + WEB_SCENE_MAP_WORDS,
 	_web_vertex_arrays_deleted = _web_vertex_arrays_made + 1,
-	WEB_SHARED_WORDS = _web_vertex_arrays_deleted + 1,
+	/* and the shaders it compiled, the bytes of their text, and the
+	programs it linked, since the game started: a page takes them when the
+	game is first playable and again later, and what they grew by was made
+	while somebody played */
+	_web_shaders_compiled = _web_vertex_arrays_deleted + 1,
+	_web_shader_source_bytes = _web_shaders_compiled + 1,
+	_web_programs_linked = _web_shader_source_bytes + 1,
+	WEB_SHARED_WORDS = _web_programs_linked + 1,
 };
 
 #define WEB_TOUCH_INPUTS 17
