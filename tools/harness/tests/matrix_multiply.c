@@ -1,5 +1,6 @@
 #include "harness.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdint.h>
 
@@ -42,14 +43,28 @@ static void reference(real_matrix4x3 const *a, real_matrix4x3 const *b, real_mat
 	*result = product;
 }
 
-static void matrix_random(real_matrix4x3 *matrix, int any_bits)
+/* what an element is made of */
+enum { ORDINARY, ANY_BITS, EDGES };
+
+/* the values arithmetic treats specially, as their bits: zeros, ones, the
+smallest and the largest subnormals, FLT_MIN and FLT_MAX, infinities, each
+of both signs, and a quiet NaN; and a half, which makes a subnormal of
+FLT_MIN */
+static uint32_t const edges[] = { 0x00000000, 0x80000000, 0x3F800000, 0xBF800000, 0x00000001, 0x80000001, 0x007FFFFF,
+	0x807FFFFF, 0x00800000, 0x80800000, 0x7F7FFFFF, 0xFF7FFFFF, 0x7F800000, 0xFF800000, 0x7FC00000, 0x3F000000 };
+enum { EDGES_COUNT = sizeof(edges) / sizeof(edges[0]) };
+
+static void matrix_random(real_matrix4x3 *matrix, int kind)
 {
 	real *elements = &matrix->scale;
 	int index;
 
 	for (index = 0; index < 13; index++)
 	{
-		if (any_bits)
+		if (kind == EDGES)
+			/* (half of them zeros and ones, or nearly every sum is a NaN) */
+			memcpy(&elements[index], &edges[next() % (next() % 2 ? 4 : EDGES_COUNT)], sizeof(edges[0]));
+		else if (kind == ANY_BITS)
 		{
 			/* any float: subnormals, infinities and NaNs too */
 			uint32_t bits = next();
@@ -71,14 +86,14 @@ static void compare(real_matrix4x3 const *result, real_matrix4x3 const *expected
 			"%s, element %d: %.9g, not %.9g", what, index, x[index], y[index]);
 }
 
-static void multiply_all_ways(int any_bits)
+static void multiply_all_ways(int kind)
 {
 	/* (guards at each end: thirteen elements are written and no more) */
 	struct { uint32_t before; real_matrix4x3 matrix; uint32_t after; } guarded;
 	real_matrix4x3 a, b, expected;
 
-	matrix_random(&a, any_bits);
-	matrix_random(&b, any_bits);
+	matrix_random(&a, kind);
+	matrix_random(&b, kind);
 	reference(&a, &b, &expected);
 	guarded.before = guarded.after = 0xDEADBEEF;
 	matrix4x3_multiply(&a, &b, &guarded.matrix);
@@ -104,13 +119,45 @@ int main(int argc, char **argv)
 	CASE("matrices")
 	{
 		for (i = 0; i < 200000; i++)
-			multiply_all_ways(0);
+			multiply_all_ways(ORDINARY);
 		return 0;
 	}
 	CASE("any bits")
 	{
 		for (i = 0; i < 200000; i++)
-			multiply_all_ways(1);
+			multiply_all_ways(ANY_BITS);
+		return 0;
+	}
+	CASE("edges")
+	{
+		real smallest, largest;
+
+		memcpy(&smallest, &edges[8], sizeof(smallest));
+		memcpy(&largest, &edges[10], sizeof(largest));
+		CHECK(smallest == FLT_MIN && largest == FLT_MAX, "%g, %g", smallest, largest);
+		/* (as the game runs: subnormals are not taken for zero) */
+		CHECK((*(volatile real *)&smallest) * 0.5f > 0.0f, "subnormals are zero here");
+		/* each value on its own, everywhere, by each other */
+		for (i = 0; i < EDGES_COUNT * EDGES_COUNT * 13; i++)
+		{
+			real_matrix4x3 a, b, expected, result;
+			int index;
+
+			for (index = 0; index < 13; index++)
+			{
+				memcpy(&(&a.scale)[index], &edges[i % EDGES_COUNT], sizeof(real));
+				memcpy(&(&b.scale)[index], &edges[index == i / (EDGES_COUNT * EDGES_COUNT) ?
+					i / EDGES_COUNT % EDGES_COUNT : 0], sizeof(real));
+			}
+			reference(&a, &b, &expected);
+			matrix4x3_multiply(&a, &b, &result);
+			compare(&result, &expected, "one value");
+			reference(&b, &a, &expected);
+			matrix4x3_multiply(&b, &a, &result);
+			compare(&result, &expected, "by one value");
+		}
+		for (i = 0; i < 200000; i++)
+			multiply_all_ways(EDGES);
 		return 0;
 	}
 	CASE("time")

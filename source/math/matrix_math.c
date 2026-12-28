@@ -928,8 +928,9 @@ real_plane3d *matrix4x3_inverse_transform_plane(
 
 /* port: four elements at a time where the compiler has vectors: the same
 products, added in the same order, so the same bits. A matrix's twelve are
-read and written as three fours, the ones a multiply after this one reads. */
-#if defined(__clang__) && (defined(__SSE__) || defined(__ARM_NEON) || defined(__wasm_simd128__))
+read and written as three fours, the ones a multiply after this one reads.
+(64-bit ARM only: 32-bit NEON takes subnormals for zero.) */
+#if defined(__clang__) && (defined(__SSE__) || (defined(__ARM_NEON) && defined(__aarch64__)) || defined(__wasm_simd128__))
 #define MATRIX_MATH_VECTORS
 typedef real matrix_vector __attribute__((vector_size(16)));
 typedef real matrix_vector_unaligned __attribute__((vector_size(16), aligned(4), may_alias));
