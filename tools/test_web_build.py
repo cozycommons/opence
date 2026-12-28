@@ -11,6 +11,7 @@ Needs no Emscripten: the graph is generated with a stand-in for emcc.
 
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -96,8 +97,39 @@ def test_the_platform_layer_leaves_out_what_a_browser_has_not():
     assert "platform_msvc_semantics.h" in compile_flags(text, "port/linux/src/d3d8_gl.c")
 
 
-def test_the_game_is_optimised_with_the_recorded_profile():
-    text = graph(release=True)
+def emscripten(folder, clang):
+    """a stand-in emcc (its path), whose LLVM's clang is of the version clang; None: em-config names a folder without
+    one"""
+    tools, llvm = folder / "emscripten", folder / "bin"
+    tools.mkdir()
+    llvm.mkdir()
+    # (what the real ones print; .py, which web_build_support.py runs with this Python on any system)
+    (tools / "emcc.py").write_text("print('emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) "
+                                   "6.0.10 (0123abc)')\n", encoding="ascii")
+    (tools / "em-config.py").write_text(f"import sys\nassert sys.argv[1:] == ['LLVM_ROOT']\nprint({str(llvm)!r})\n",
+                                        encoding="utf-8")
+    if clang:
+        said = f"echo clang version {clang}.0.0git"
+        name, text = ("clang.bat", f"@{said}\n") if os.name == "nt" else ("clang", f"#!/bin/sh\n{said}\n")
+        (llvm / name).write_text(text, encoding="ascii")
+        (llvm / name).chmod(0o755)
+    return str(tools / "emcc.py")
+
+
+@pytest.mark.parametrize("clang, says", [(21, "is clang 21"), (None, "no clang found")], ids=["too-old", "missing"])
+def test_a_clang_that_cannot_read_the_profile_goes_without(tmp_path, capsys, clang, says):
+    text = graph(release=True, emcc=emscripten(tmp_path, clang))
+    assert "-fprofile-use" not in text and "web_profile" not in text
+    assert says in capsys.readouterr().err
+
+
+def test_without_em_config_the_build_goes_without_the_profile(tmp_path, capsys):
+    assert "web_profile" not in graph(release=True, emcc=str(tmp_path / "emcc"))
+    assert "no clang found" in capsys.readouterr().err
+
+
+def test_the_game_is_optimised_with_the_recorded_profile(tmp_path):
+    text = graph(release=True, emcc=emscripten(tmp_path, 22))
     use = "-fprofile-use=build/web/halo_web.profdata"
     for source in ("source/units/bipeds.c", "port/linux/game/network_objects.c", "port/linux/src/d3d8_gl.c",
                    "port/third_party/musl-math/src/sin.c"):

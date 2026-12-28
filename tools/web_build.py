@@ -38,6 +38,8 @@ WebAssembly passes alike) into a trap.
 import json
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -49,6 +51,7 @@ from .linux_build import (GAME_FLAGS, LINUX_PROFILE, NO_BUILTIN_WCS_FLAGS, THIRD
                           quote_path, updater_defines, xdk_headers)
 from .ninja_syntax import Writer
 from . import talking_timer_pack
+from .web_build_support import llvm_root
 
 PORT_DIR = Path("port/web")
 LINUX_DIR = Path("port/linux")
@@ -141,6 +144,25 @@ def find_emcc(sln: Any) -> Optional[str]:
     return None
 
 
+def web_profile(sln: Any, emcc: str) -> Optional[Path]:
+    """The recorded profile this build is optimised with (linux_build.py's
+    pgo_profile), or None. What must be new enough to read it is
+    Emscripten's own clang: emcc --version tells Emscripten's version, not
+    its clang's. One that is not found has no llvm-profdata to go with it
+    either, which web_build_support.py needs."""
+    clang: Optional[str] = emcc
+    if pgo_mode(sln) != "off" and not getattr(sln, "port_pgo_profile", None):
+        try:
+            clang = shutil.which("clang", path=llvm_root(emcc))
+        except (OSError, subprocess.CalledProcessError):
+            clang = None
+        if not clang:
+            print(f"no clang found for {emcc} (em-config LLVM_ROOT): the web build goes without "
+                  "profile-guided optimisation", file=sys.stderr)
+            return None
+    return pgo_profile(sln, LINUX_PROFILE if pgo_mode(sln) == "train" else None, [LINUX_PROFILE], clang)
+
+
 def site_sources() -> List[Path]:
     """the page's files (port/web/site), copied beside halo.js"""
     return sorted(path for path in (PORT_DIR / "site").rglob("*") if path.is_file())
@@ -198,7 +220,7 @@ def generate_web_build(n: Writer, sln: Any) -> None:
     # functions that differ, or that its training never ran
     # (web_build_support.py), simply go without. It changes which code is
     # inlined and how it is laid out, not what it computes.
-    recorded = pgo_profile(sln, LINUX_PROFILE if pgo_mode(sln) == "train" else None, [LINUX_PROFILE], emcc)
+    recorded = web_profile(sln, emcc)
     profile = build_dir / "halo_web.profdata" if recorded else None
     if profile:
         n.rule(

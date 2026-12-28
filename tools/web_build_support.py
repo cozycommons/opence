@@ -56,9 +56,14 @@ def played_functions(text):
     return "\n\n".join(played) + "\n"
 
 
-def profile(emcc, source, destination):
+def llvm_root(emcc):
+    """The folder of Emscripten's own LLVM tools, by the em-config beside emcc."""
     config = Path(emcc).with_name("em-config" + Path(emcc).suffix)
-    tools = subprocess.check_output([*tool_command(config), "LLVM_ROOT"], text=True).strip()
+    return subprocess.check_output([*tool_command(config), "LLVM_ROOT"], text=True).strip()
+
+
+def profile(emcc, source, destination):
+    tools = llvm_root(emcc)
     profdata = shutil.which("llvm-profdata", path=tools)
     if not profdata:
         raise FileNotFoundError(f"Emscripten's llvm-profdata is not in {tools}: configure.py --pgo=off builds without it")
