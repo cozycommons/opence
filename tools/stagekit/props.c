@@ -72,6 +72,12 @@ struct machine_placement
 	struct scenario_machine_datum machine;
 	unsigned char unused[0x40 - sizeof(struct scenario_machine_datum)];
 };
+struct biped_placement
+{
+	struct scenario_object_datum object;
+	unsigned char unit[0x78 - sizeof(struct scenario_object_datum)];
+};
+typedef char biped_placement_size_check[sizeof(struct biped_placement) == 0x78 ? 1 : -1];
 typedef char model_geometry_size_check[sizeof(struct model_geometry) == 0x30 ? 1 : -1];
 typedef char animation_node_size_check[sizeof(struct animation_node) == 0x40 ? 1 : -1];
 typedef char device_animations_size_check[sizeof(struct device_animations) == 0x60 ? 1 : -1];
@@ -90,6 +96,25 @@ void player_start(
 	start->position = *position;
 	start->position.z += 0.1f;
 	start->structure_bsp_reference_index = 0;
+}
+
+void prop_biped(
+	struct stage *stage,
+	real_point3d const *position)
+{
+	struct biped_placement *placement;
+
+	if (!stage->scenario->biped_palette.count)
+	{
+		struct scenario_object_palette_entry *palette =
+			cache_block_add(&stage->scenario->biped_palette, sizeof(*palette));
+
+		cache_reference(&palette->reference, stage->biped_handle);
+	}
+	placement = cache_block_add(&stage->scenario->bipeds, sizeof(*placement));
+	placement->object.palette_entry_index = 0;
+	placement->object.name_index = NONE;
+	placement->object.position = *position;
 }
 
 /* a model that draws nothing, made once: an object without a model is

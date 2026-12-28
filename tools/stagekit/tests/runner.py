@@ -109,6 +109,11 @@ class Session:
         return [line for line in self.log.splitlines() if (tick := TICK.search(line)) and
                 self.start <= int(tick.group(1)) <= self.end]
 
+    def objects(self):
+        """each second of the slice's objects, all of their state in a hash: (tick, how many, the hash)"""
+        return [found for found in re.findall(r"network test: objects at tick (\d+): (\d+) (\w+)", self.log)
+                if self.start <= int(found[0]) <= self.end]
+
     def tails(self, lines=25):
         """the end of each machine's logs: what a failed test shows"""
         return "\n".join(f"{path}:\n" + "\n".join(path.read_text(errors="replace").splitlines()[-lines:])
@@ -155,7 +160,7 @@ def launch(machine, input, address, broadcast, test, init="", **environment):
                        HALO_NET_ONLINE="false", SDL_AUDIODRIVER="dummy", SDL_VIDEODRIVER="offscreen", HALO_NO_AUDIO="1",
                        HALO_NULL_RENDERER="1", HALO_UPDATE_AUTO="false", HALO_TEST_INPUT=input,
                        HALO_SAVE_ROOT=str(machine / "save"), XDG_RUNTIME_DIR=str(machine / "runtime"),
-                       HOME=str(machine), HALO_NETWORK_TEST=test, HALO_NET_ADDRESS=address,
+                       HOME=str(machine), HALO_NETWORK_TEST=test, HALO_NETWORK_TEST_LOG="1", HALO_NET_ADDRESS=address,
                        HALO_NET_BROADCAST=broadcast, **environment)
     with LAUNCHING, open(machine / "game.log", "w") as log:
         # (the game, and the libraries it finds beside it, in machine's own folder: a desktop build keeps its

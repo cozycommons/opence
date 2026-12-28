@@ -57,6 +57,8 @@ scenarios place (props.c), and a scenario itself (scenarios/).
 struct stage
 {
 	struct scenario *scenario;
+	/* the players' biped */
+	long biped_handle;
 };
 
 struct stagekit_scenario
@@ -108,6 +110,9 @@ void stage_build(struct stage *stage, struct stagekit_scenario const *scenario);
 
 /* a player start at position (on what stands there), facing along x */
 void player_start(struct stage *stage, real_point3d const *position);
+
+/* a biped of the players' kind, nobody's, at position, facing along x */
+void prop_biped(struct stage *stage, real_point3d const *position);
 
 /* a model that draws nothing (one node, region and permutation), made once */
 long prop_empty_model(void);

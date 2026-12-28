@@ -33,3 +33,6 @@ def test_player_plays(play, scenario):
 def test_plays_the_same_every_time(play, scenario):
     """the game's whole log of each second of the slice, every player's every field, the same"""
     assert play(scenario, 1).logged() == play(scenario).logged()
+    # (and everything of every object, the ones the log does not name too)
+    assert len(play(scenario).objects()) > 1
+    assert play(scenario, 1).objects() == play(scenario).objects()
