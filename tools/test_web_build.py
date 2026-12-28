@@ -33,12 +33,12 @@ def in_the_repository(monkeypatch):
     monkeypatch.chdir(ROOT)
 
 
-def graph(release=False, emcc="/opt/emsdk/upstream/emscripten/emcc"):
+def graph(release=False, emcc="/opt/emsdk/upstream/emscripten/emcc", pgo="use"):
     """build.ninja's web part, as configure.py writes it, its long lines
     joined again"""
     out = io.StringIO()
     sln = SimpleNamespace(build_dir=Path("build"), web_emcc=emcc, port_release=release, port_profile=False,
-                          compiler_launcher=None)
+                          port_pgo=pgo, compiler_launcher=None)
     web_build.generate_web_build(ninja_syntax.Writer(out), sln)
     return re.sub(r" \$\n +", " ", out.getvalue()).replace("\\", "/")
 
@@ -94,6 +94,34 @@ def test_the_platform_layer_leaves_out_what_a_browser_has_not():
     # the C library's side keeps its own ABI (no MSVC semantics header)
     assert "msvc_semantics" not in compile_flags(text, "port/web/src/web_net.c")
     assert "platform_msvc_semantics.h" in compile_flags(text, "port/linux/src/d3d8_gl.c")
+
+
+def test_the_game_is_optimised_with_the_recorded_profile():
+    text = graph(release=True)
+    use = "-fprofile-use=build/web/halo_web.profdata"
+    for source in ("source/units/bipeds.c", "port/linux/game/network_objects.c", "port/linux/src/d3d8_gl.c",
+                   "port/third_party/musl-math/src/sin.c"):
+        assert use in compile_flags(text, source).split(), source
+    # made before anything is compiled with it, from the Linux build's
+    assert "build build/web/halo_web.profdata: web_profile pgo/halo_linux.profdata" in text
+    assert re.search(r"^build build/web/obj/source/units/bipeds\.o: web_cc [^\n]* build/web/halo_web\.profdata", text, re.M)
+    assert "profile" not in compile_flags(graph(release=True, pgo="off"), "source/units/bipeds.c")
+
+
+def test_the_profile_leaves_out_what_its_training_never_ran():
+    from tools.web_build_support import played_functions
+
+    def record(name, *counts, tail=""):
+        return "\n".join([name, "# Func Hash:", "7", "# Num Counters:", str(len(counts)), "# Counter Values:",
+                          *map(str, counts)]) + tail
+
+    never, run = record("never_run", 0, 0), record("source/a.c;partly_run", 0, 5)
+    valued = record("indirect_caller", 3, tail="\n# Num Value Kinds:\n1\n# ValueKind = IPVK_IndirectCallTarget:\n0")
+    header = "# IR level Instrumentation Flag\n:ir\n"
+    # (the first record holds the file's kind, which stays when its function goes)
+    assert played_functions(header + "\n\n".join([never, run, never, valued]) + "\n") == \
+        "\n\n".join([":ir", run, valued + "\n"]) + "\n"
+    assert played_functions(header + "\n\n".join([run, never])) == header + run + "\n"
 
 
 def test_the_link_makes_the_memory_the_window_needs():

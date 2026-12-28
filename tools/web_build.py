@@ -43,9 +43,10 @@ from typing import Any, Dict, List, Optional
 
 from .android_build import VARIADIC_PROTOTYPE_FILES
 from .embed_assets import hud_assets_build, hud_configure_inputs
-from .linux_build import (GAME_FLAGS, NO_BUILTIN_WCS_FLAGS, THIRD_PARTY_INCLUDES, XDK_INCLUDE,
+from .linux_build import (GAME_FLAGS, LINUX_PROFILE, NO_BUILTIN_WCS_FLAGS, THIRD_PARTY_INCLUDES, XDK_INCLUDE,
                           common_third_party_objects, compile_launcher, configuration_defines,
-                          game_defines_and_includes, game_sources, quote_path, updater_defines, xdk_headers)
+                          game_defines_and_includes, game_sources, pgo_mode, pgo_profile, profile_use_flags,
+                          quote_path, updater_defines, xdk_headers)
 from .ninja_syntax import Writer
 from . import talking_timer_pack
 
@@ -192,12 +193,28 @@ def generate_web_build(n: Writer, sln: Any) -> None:
     )
     n.build(outputs=sdl_stamp, implicit_outputs=[sdl_license], rule="web_sdl3", implicit=[SDL_PORT, BUILD_SUPPORT])
 
+    # profile-guided optimisation with the Linux build's profile, as the
+    # Android build has it: the game and platform code are the same, and
+    # functions that differ, or that its training never ran
+    # (web_build_support.py), simply go without. It changes which code is
+    # inlined and how it is laid out, not what it computes.
+    recorded = pgo_profile(sln, LINUX_PROFILE if pgo_mode(sln) == "train" else None, [LINUX_PROFILE], emcc)
+    profile = build_dir / "halo_web.profdata" if recorded else None
+    if profile:
+        n.rule(
+            name="web_profile",
+            command=f"$python {BUILD_SUPPORT} profile --emcc $web_emcc $in $out",
+            description="WEB PROFILE $out",
+        )
+        n.build(outputs=profile, rule="web_profile", inputs=recorded, implicit=[BUILD_SUPPORT])
+
     abi_flags = list(WEB_ABI_FLAGS)
     if release:
         abi_flags = [f for f in abi_flags if f != "-g2"]
-    abi = " ".join(abi_flags + configuration_defines(sln))
+    abi = " ".join(abi_flags + configuration_defines(sln) + profile_use_flags(profile))
     code = " ".join(WEB_CODE_FLAGS)
-    implicit_headers = [*xdk_headers(), prefix_header, semantics_header, platform_semantics_header, sdl_stamp]
+    implicit_headers = [*xdk_headers(), prefix_header, semantics_header, platform_semantics_header, sdl_stamp,
+                        *([profile] if profile else [])]
     objects: List[Path] = []
 
     def add_object(source: Path, cflags: str) -> None:
