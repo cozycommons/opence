@@ -34,9 +34,17 @@ def test_quads_draw_the_same_indices(build_name, name):
     assert status == 0, output
 
 
-def test_desktop_refuses_a_short_buffer():
-    status, output = case("desktop", code(), "short-buffer")
+@pytest.mark.parametrize("name", ["short-buffer", "size-unanswered"])
+def test_desktop_refuses_a_short_buffer(name):
+    status, output = case("desktop", code(), name)
     assert status == 0, output
+
+
+def test_desktop_takes_no_size_for_granted():
+    """(negative control) the size expected, set before the driver is asked, passes for its answer when it gives none"""
+    trusting = mutated(code(), "\tGLint bytes = 0;", "\tGLint bytes = (GLint)(count * sizeof(WORD));")
+    status, output = case("desktop", trusting, "size-unanswered")
+    assert status == CHECK_FAILED and "does not say" in output, output
 
 
 def test_web_build_has_the_buffer():

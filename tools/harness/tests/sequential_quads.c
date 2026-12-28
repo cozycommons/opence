@@ -28,6 +28,7 @@ static struct { WORD *indices; unsigned long count; } buffers[BUFFERS];
 static GLuint bound, made, deleted;
 /* the size the driver says the buffer has, less this */
 static unsigned long short_by;
+static int size_unanswered;
 static unsigned long uploads, upload_offset;
 /* the latest draw's indices as the GPU reads them */
 static WORD *drawn;
@@ -72,7 +73,9 @@ static void glBufferData(GLenum target, unsigned long size, const void *data, GL
 static void glGetBufferParameteriv(GLenum target, GLenum name, GLint *value)
 {
 	CHECK(target == GL_ELEMENT_ARRAY_BUFFER && name == GL_BUFFER_SIZE, "the buffer's size");
-	*value = (GLint)(buffers[bound].count * sizeof(WORD) - short_by);
+	/* (a question the driver fails leaves the value as it was) */
+	if (!size_unanswered)
+		*value = (GLint)(buffers[bound].count * sizeof(WORD) - short_by);
 }
 #endif
 
@@ -130,7 +133,8 @@ int main(int argc, char **argv)
 	CASE("same-indices")
 	{
 		device.sequential_quad_buffer = create_sequential_quad_buffer();
-		CHECK(device.sequential_quad_buffer && bound == device.index_buffer, "made, and the frame's buffer bound again");
+		CHECK(device.sequential_quad_buffer && bound == device.index_buffer && !deleted,
+			"made and kept, and the frame's buffer bound again");
 		for (index = 0; index < sizeof(sizes) / sizeof(sizes[0]); index++)
 			check_draw(sizes[index]);
 		CHECK(!uploads, "a draw the buffer holds uploaded indices of its own");
@@ -172,6 +176,13 @@ int main(int argc, char **argv)
 		short_by = 2;
 		device.sequential_quad_buffer = create_sequential_quad_buffer();
 		CHECK(!device.sequential_quad_buffer && deleted, "a buffer the driver made too small is not drawn from");
+		return 0;
+	}
+	CASE("size-unanswered")
+	{
+		size_unanswered = TRUE;
+		device.sequential_quad_buffer = create_sequential_quad_buffer();
+		CHECK(!device.sequential_quad_buffer && deleted, "a buffer whose size the driver does not say is not drawn from");
 		return 0;
 	}
 #endif

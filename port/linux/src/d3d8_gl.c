@@ -8929,9 +8929,15 @@ static GLuint create_sequential_quad_buffer(void)
 	unsigned long count;
 	WORD *indices = quad_indices(NULL, SEQUENTIAL_QUAD_VERTICES, &count);
 	GLuint buffer = 0;
-	/* (the size the driver gave it is asked only of desktop GL: a browser
-	would wait for its GPU process to answer, and reports no short buffer) */
+	/* (the size the driver gave it is asked only of desktop GL, and is none
+	until the driver answers: a glBufferData that failed must not pass for a
+	whole buffer when the question fails too. A browser would wait for its GPU
+	process to answer, and reports no short buffer) */
+#ifdef HALO_GLES
 	GLint bytes = (GLint)(count * sizeof(WORD));
+#else
+	GLint bytes = 0;
+#endif
 
 	if (!indices)
 		return 0;
