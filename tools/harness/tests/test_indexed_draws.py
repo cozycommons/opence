@@ -107,7 +107,7 @@ with_the_setting = pytest.mark.skipif(not has_the_setting(), reason="the rendere
 with_streams_from = pytest.mark.skipif(not has_streams_from(), reason="the renderer has no setup_streams_from")
 
 
-@pytest.mark.parametrize("name", ["draws"] + STABLE)
+@pytest.mark.parametrize("name", ["draws", "all-quads", "full-range"] + STABLE)
 def test_every_draw_reads_its_vertices(name):
     status, output = case(code(), name)
     assert status == 0, output

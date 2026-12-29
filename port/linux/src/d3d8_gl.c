@@ -8950,7 +8950,7 @@ static WORD *quad_indices(const WORD *indices, unsigned long count, unsigned lon
    address 65,536 vertices, so one device-lifetime buffer covers them all. */
 #ifdef HALO_WEB
 /* (WebGL 2 always takes index 65535 for a primitive restart: the buffer stops
-a quad short of it, and a draw that long makes its indices as before. Written
+a quad short of it, and a draw that long uses 32-bit indices. Written
 once, it is never a buffer a queued draw reads while it changes: web_chunk_get) */
 #define SEQUENTIAL_QUAD_VERTICES 65532u
 #else
@@ -8994,6 +8994,31 @@ static GLuint create_sequential_quad_buffer(void)
 }
 #endif
 
+/* A quad past the 16-bit range, or at WebGL's restart index. Make
+the indices wide from the start so the next quad does not wrap to 0. */
+static void draw_wide_quads(unsigned long first, unsigned long vertices)
+{
+	unsigned long count, index;
+	GLuint *indices;
+
+	if (vertices / 4 > (~0UL - 15) / (6 * sizeof(GLuint)))
+		return;
+	count = vertices / 4 * 6;
+	indices = malloc(count * sizeof(GLuint));
+	if (!indices)
+		return;
+	for (index = 0; index < count; index += 6, first += 4)
+	{
+		indices[index] = indices[index + 3] = (GLuint)first;
+		indices[index + 1] = (GLuint)(first + 1);
+		indices[index + 2] = indices[index + 4] = (GLuint)(first + 2);
+		indices[index + 5] = (GLuint)(first + 3);
+	}
+	glDrawElements(GL_TRIANGLES, (GLsizei)count, GL_UNSIGNED_INT,
+		(const void *)index_upload(indices, count * sizeof(GLuint)));
+	free(indices);
+}
+
 static void draw_sequential_quads(unsigned long vertices)
 {
 	unsigned long count;
@@ -9004,6 +9029,13 @@ static void draw_sequential_quads(unsigned long vertices)
 	{
 		state_element_array_buffer(device.sequential_quad_buffer);
 		glDrawElements(GL_TRIANGLES, (GLsizei)(vertices / 4 * 6), GL_UNSIGNED_SHORT, NULL);
+		return;
+	}
+#endif
+#ifdef HALO_WEB
+	if (vertices >= 65536)
+	{
+		draw_wide_quads(0, vertices);
 		return;
 	}
 #endif
@@ -9308,6 +9340,10 @@ static BOOL index_cache_get(const WORD *indices, unsigned long count, unsigned l
 		*remembered = entry;
 		*minimum = entry->minimum;
 		*maximum = entry->maximum;
+		/* The cache holds only 16-bit indices. Even rebased, this
+		range would include WebGL's primitive restart. */
+		if (*maximum - *minimum == 0xffff)
+			return FALSE;
 		if (entry->kept == index_cache.epoch)
 		{
 			if (!(entry->written & (1u << device.buffer_ring)))
@@ -9490,7 +9526,29 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 	if (!xgpu_capabilities.base_vertex)
 	{
 		/* the indices are copied anyway: rebase them */
-		WORD *rebased = malloc(count * sizeof(WORD) + 2);
+		WORD *rebased;
+
+#ifdef HALO_WEB
+		if (maximum - minimum == 0xffff)
+		{
+			/* No rebase can avoid index 65535. In a 32-bit draw
+			it is an ordinary vertex, as it is for Direct3D. */
+			GLuint *wide = count <= (~0UL - 15) / sizeof(GLuint) ? malloc(count * sizeof(GLuint)) : NULL;
+
+			if (wide)
+			{
+				for (index = 0; index < count; index++)
+					wide[index] = source[index];
+				glDrawElements(primitive_mode(primitive_type), (GLsizei)count, GL_UNSIGNED_INT,
+					(const void *)index_upload(wide, count * sizeof(GLuint)));
+				free(wide);
+				stats.streamed_bytes += count * (sizeof(GLuint) - sizeof(WORD));
+			}
+			free(indices);
+			return;
+		}
+#endif
+		rebased = malloc(count * sizeof(WORD) + 2);
 
 		if (!rebased)
 		{
@@ -9831,20 +9889,7 @@ void WINAPI D3DDevice_End(void)
 	}
 	if (type == D3DPT_QUADLIST && first_vertex)
 	{
-		/* (the indices from the first vertex on, past what 16 bits hold) */
-		unsigned long index_count;
-		WORD *indices = quad_indices(NULL, count, &index_count);
-		GLuint *placed = indices ? malloc(index_count * sizeof(GLuint)) : NULL;
-
-		if (placed)
-		{
-			for (index = 0; index < index_count; index++)
-				placed[index] = (GLuint)(first_vertex + indices[index]);
-			glDrawElements(GL_TRIANGLES, (GLsizei)index_count, GL_UNSIGNED_INT,
-				(const void *)index_upload(placed, index_count * sizeof(GLuint)));
-			free(placed);
-		}
-		free(indices);
+		draw_wide_quads(first_vertex, count);
 	}
 	else if (type == D3DPT_QUADLIST)
 	{

@@ -27,6 +27,7 @@ enum { D3DPT_TRIANGLELIST = 5, D3DPT_QUADLIST = 8 };
 #define GL_STREAM_DRAW 4
 #define GL_UNSIGNED_SHORT 5
 #define GL_TRIANGLES 6
+#define GL_UNSIGNED_INT 7
 /* (the frame's own buffer, which only a draw without memory for another is given) */
 #define INDEX_BUFFER_SIZE (64 * 1024)
 #define STREAM_BUFFER_SIZE (64 * 1024)

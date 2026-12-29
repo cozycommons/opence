@@ -20,6 +20,7 @@ typedef unsigned int GLenum;
 #define GL_BUFFER_SIZE 3
 #define GL_TRIANGLES 4
 #define GL_UNSIGNED_SHORT 5
+#define GL_UNSIGNED_INT 6
 
 enum { BUFFERS = 4, STREAM = 1 };
 
@@ -31,7 +32,8 @@ static unsigned long short_by;
 static int size_unanswered;
 static unsigned long uploads, upload_offset;
 /* the latest draw's indices as the GPU reads them */
-static WORD *drawn;
+static unsigned char *drawn;
+static unsigned long index_bytes;
 static unsigned long drawn_count;
 
 static void glGenBuffers(GLsizei count, GLuint *names)
@@ -97,10 +99,11 @@ static unsigned long index_upload(const void *data, unsigned long size)
 
 static void glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *offset)
 {
-	CHECK(mode == GL_TRIANGLES && type == GL_UNSIGNED_SHORT, "triangles of 16-bit indices");
-	CHECK(bound && ((unsigned long)offset + (unsigned long)count * sizeof(WORD)) / sizeof(WORD) <= buffers[bound].count,
+	CHECK(mode == GL_TRIANGLES && (type == GL_UNSIGNED_SHORT || type == GL_UNSIGNED_INT), "triangles");
+	index_bytes = type == GL_UNSIGNED_SHORT ? sizeof(WORD) : sizeof(GLuint);
+	CHECK(bound && (unsigned long)offset + (unsigned long)count * index_bytes <= buffers[bound].count * sizeof(WORD),
 		"the draw reads past the buffer bound");
-	drawn = (WORD *)((char *)buffers[bound].indices + (unsigned long)offset);
+	drawn = (unsigned char *)buffers[bound].indices + (unsigned long)offset;
 	drawn_count = (unsigned long)count;
 }
 
@@ -117,9 +120,18 @@ static void check_draw(unsigned long vertices)
 	drawn_count = 0;
 	draw_sequential_quads(vertices);
 	CHECK(drawn_count == expected_count, "%lu vertices drew %lu indices, not %lu", vertices, drawn_count, expected_count);
+#ifdef WEB_BUILD
+	CHECK(index_bytes == (vertices >= 65536 ? sizeof(GLuint) : sizeof(WORD)), "avoid WebGL primitive restart");
+#else
+	CHECK(index_bytes == sizeof(WORD), "desktop indices");
+#endif
 	for (index = 0; index < expected_count; index++)
-		CHECK(drawn[index] == expected[index], "%lu vertices: index %lu is %u, not %u", vertices, index,
-			(unsigned)drawn[index], (unsigned)expected[index]);
+	{
+		GLuint value = index_bytes == sizeof(WORD) ? ((WORD *)drawn)[index] : ((GLuint *)drawn)[index];
+
+		CHECK(value == expected[index], "%lu vertices: index %lu is %u, not %u", vertices, index,
+			(unsigned)value, (unsigned)expected[index]);
+	}
 	free(expected);
 }
 

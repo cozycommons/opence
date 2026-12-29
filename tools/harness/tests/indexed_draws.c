@@ -131,7 +131,7 @@ static float gl_values[XGPU_VERTEX_ATTRIBUTE_COUNT][4];
 /* every call a browser would get, and some of them by kind */
 static unsigned long browser_calls, arrays_made, arrays_deleted, buffer_writes, draws_made;
 
-static void check_draw(GLenum mode, unsigned long count, BOOL indexed, unsigned long first);
+static void check_draw(GLenum mode, unsigned long count, unsigned long index_bytes, unsigned long first);
 
 static struct gl_buffer *gl_bound_buffer(GLenum target)
 {
@@ -288,14 +288,14 @@ static void glVertexAttribI4ui(GLuint index, GLuint x, GLuint y, GLuint z, GLuin
 static void glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices)
 {
 	browser_calls++;
-	CHECK(type == GL_UNSIGNED_SHORT, "16-bit indices");
-	check_draw(mode, (unsigned long)count, TRUE, (unsigned long)indices);
+	CHECK(type == GL_UNSIGNED_SHORT || type == GL_UNSIGNED_INT, "16-bit or 32-bit indices");
+	check_draw(mode, (unsigned long)count, type == GL_UNSIGNED_INT ? 4 : 2, (unsigned long)indices);
 }
 
 static void glDrawArrays(GLenum mode, GLint first, GLsizei count)
 {
 	browser_calls++;
-	check_draw(mode, (unsigned long)count, FALSE, (unsigned long)first);
+	check_draw(mode, (unsigned long)count, 0, (unsigned long)first);
 }
 #endif
 
@@ -385,7 +385,7 @@ static BOOL mirror_range(unsigned long address, unsigned long size, GLuint *buff
 
 /* ---------- the scenes' vertices */
 
-enum { VERTICES = 4000, MANY_VERTICES = 65536, ACROSS_FIRST = 100, CELL_VERTICES = 16384, CELLS = 12 };
+enum { VERTICES = 4000, MANY_VERTICES = 65540, ACROSS_FIRST = 100, CELL_VERTICES = 16384, CELLS = 12 };
 
 /* position, colour (four floats) | two floats | position, D3DCOLOR | position */
 static struct vertex_shader_object declaration_two =
@@ -528,7 +528,7 @@ static unsigned long element_bytes(const struct vertex_element *element)
 
 /* the draw reads, for each of its vertices, the bytes of the stream's vertex Direct3D names (a D3DCOLOR's turned from
 BGRA to RGBA), through the vertex array bound; a register the declaration leaves out reads the device's value */
-static void check_draw(GLenum mode, unsigned long count, BOOL indexed, unsigned long first)
+static void check_draw(GLenum mode, unsigned long count, unsigned long index_bytes, unsigned long first)
 {
 	const struct vertex_shader_object *declaration = device.vertex_shader;
 	const struct gl_array *array = &gl_arrays[gl_array_bound];
@@ -539,12 +539,13 @@ static void check_draw(GLenum mode, unsigned long count, BOOL indexed, unsigned 
 	CHECK(expected.active && mode == expected.mode && count == expected.count,
 		"a draw of %lu vertices where one of %lu is due", count, expected.count);
 	expected.drawn++;
-	if (indexed)
+	if (index_bytes)
 	{
 		CHECK(array->element_array_buffer && !gl_buffers[array->element_array_buffer].deleted,
 			"the draw's indices are in a buffer");
 		indices = &gl_buffers[array->element_array_buffer];
-		CHECK(first % 2 == 0 && first + count * 2 <= indices->size, "the draw's indices lie within their buffer");
+		CHECK(first % index_bytes == 0 && first + count * index_bytes <= indices->size,
+			"the draw's indices lie within their buffer");
 	}
 	for (index = 0; index < declaration->element_count; index++)
 	{
@@ -572,13 +573,26 @@ static void check_draw(GLenum mode, unsigned long count, BOOL indexed, unsigned 
 	{
 		unsigned long read = first + vertex;
 
-		if (indexed)
+		if (index_bytes)
 		{
-			WORD value;
+			const unsigned char *at = indices->bytes + first + vertex * index_bytes;
 
-			memcpy(&value, indices->bytes + first + vertex * 2, sizeof(value));
-			CHECK(value != 0xffff, "vertex %lu of the draw has index 65535, which WebGL takes for a primitive restart", vertex);
-			read = value;
+			if (index_bytes == 2)
+			{
+				WORD value;
+
+				memcpy(&value, at, sizeof(value));
+				CHECK(value != 0xffff, "vertex %lu of the draw is a primitive restart", vertex);
+				read = value;
+			}
+			else
+			{
+				GLuint value;
+
+				memcpy(&value, at, sizeof(value));
+				CHECK(value != 0xffffffffu, "vertex %lu of the draw is a primitive restart", vertex);
+				read = value;
+			}
 		}
 		for (index = 0; index < declaration->element_count; index++)
 		{
@@ -952,6 +966,31 @@ int main(int argc, char **argv)
 	return 0;
 #else
 	world_new();
+	CASE("all-quads")
+	{
+		streams_set(&declaration_plain, vertices_quads, 12, NULL, 0, 0);
+		draw_quads(0, 65536);
+		draw_quads(0, 65540);
+		draw_quads(4, 65536);
+		draw_quads(0, 4);
+		return 0;
+	}
+	CASE("full-range")
+	{
+		WORD indices[] = { 0, 1, 65535 };
+		struct array all = { indices, 3 };
+
+		streams_set(&declaration_plain, vertices_many, 12, NULL, 0, 0);
+		for (frame = 0; frame < STREAM_BUFFER_RING + 2; frame++)
+		{
+			setting_stable = frame % 2;
+			setting_changes++;
+			draw_indexed(&all);
+			draw_indexed(&all);
+			frame_end();
+		}
+		return 0;
+	}
 	CASE("draws")
 	{
 		/* every draw reads the vertices Direct3D names */
