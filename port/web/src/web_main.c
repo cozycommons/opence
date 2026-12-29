@@ -37,6 +37,50 @@ EMSCRIPTEN_KEEPALIVE volatile int32_t *web_state(void)
 	return web_shared;
 }
 
+/* One page caller requests a save, then polls between frames. Waiting on
+the browser thread would block work the game worker needs from the page. */
+enum web_checkpoint_state
+{
+	checkpoint_failed = 0,
+	checkpoint_saved = 1,
+	checkpoint_unneeded = 2,
+	checkpoint_idle,
+	checkpoint_requested
+};
+
+static int checkpoint_state = checkpoint_idle;
+
+EMSCRIPTEN_KEEPALIVE int cozy_save_checkpoint(void)
+{
+	int state = __atomic_load_n(&checkpoint_state, __ATOMIC_ACQUIRE);
+
+	if (state == checkpoint_requested)
+		return 0;
+	if (state == checkpoint_idle)
+	{
+		__atomic_store_n(&checkpoint_state, checkpoint_requested, __ATOMIC_RELEASE);
+		return 0;
+	}
+	__atomic_store_n(&checkpoint_state, checkpoint_idle, __ATOMIC_RELEASE);
+	return state;
+}
+
+/* Includes an unread result, even if the worker finished between page calls. */
+EMSCRIPTEN_KEEPALIVE int cozy_save_checkpoint_pending(void)
+{
+	return __atomic_load_n(&checkpoint_state, __ATOMIC_ACQUIRE) != checkpoint_idle;
+}
+
+void web_checkpoint_update(int (*save)(void))
+{
+	if (__atomic_load_n(&checkpoint_state, __ATOMIC_ACQUIRE) == checkpoint_requested)
+	{
+		int result = save();
+
+		__atomic_store_n(&checkpoint_state, result, __ATOMIC_RELEASE);
+	}
+}
+
 /* web_library.js: the browser's time of the frame being drawn, and the time
 since its callback began, in milliseconds (0 outside one) */
 double web_js_frame_time(void);

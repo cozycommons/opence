@@ -12,6 +12,8 @@ def test_persistent_storage():
     names = ("game_state_open_persistent_storage", "game_state_read_header_from_persistent_storage",
              "game_state_read_from_persistent_storage", "game_state_write_to_persistent_storage",
              "game_state_create_persistent_storage")
-    code = "\n".join(function(source, name) for name in names)
+    errors = source.index("#ifdef HALO_WEB\n#define persistent_storage_error")
+    code = source[errors:source.index("#endif", errors) + 6] + "\n"
+    code += "\n".join(function(source, name) for name in names)
     status, output = run(build("persistent_storage", (("storage.inc", code),)), "profile")
     assert status == 0, output

@@ -347,6 +347,15 @@ multiply-adds). `tools/web_build.py` writes the graph.
   `main` runs on a Web Worker, where it may block; the page's own thread only
   passes events. The game's canvas is moved to that worker
   (`OFFSCREENCANVASES_TO_PTHREAD`).
+- **Saving before exit.** With the game still running, call
+  `Module._cozy_save_checkpoint()` once to request a save. While
+  `Module._cozy_save_checkpoint_pending()` is true, yield to the browser
+  and call `_cozy_save_checkpoint()` again to collect the result. Use one
+  caller and drain the request before starting another. Only **1** (written)
+  and **2** (no solo campaign checkpoint to save) are safe to leave.
+  **0** means busy while pending, otherwise failure. Warn on failure or
+  timeout. Keep the worker alive until completion. This uses Save & Quit,
+  which reverts play to the checkpoint, so request it only on confirmed exit.
 - **Frames.** A worker's canvas shows what was drawn when the worker returns
   to its event loop, so `main.c` runs one iteration of the game's loop for
   each of the browser's frames (`emscripten_set_main_loop`) instead of its

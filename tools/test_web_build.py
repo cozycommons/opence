@@ -178,13 +178,14 @@ def test_the_link_exports_what_the_page_calls():
     module._x) is exported: KEEPALIVE alone leaves it off the module, and the
     page then waits for frames it cannot count (the loading notice stays)"""
     exported = re.search(r"-sEXPORTED_FUNCTIONS=(\S+)", link_flags(graph())).group(1).split(",")
+    assert {"_cozy_save_checkpoint", "_cozy_save_checkpoint_pending"} <= set(exported)
     called = set()
     for script in sorted(Path("port/web/site").glob("*.js")):
         called |= set(re.findall(r"\b(?:game|module)\.(_[A-Za-z0-9_]+)", script.read_text()))
     assert called, "no calls found: the pattern is stale"
     assert not called - set(exported), f"called on the module, not exported: {sorted(called - set(exported))}"
     for name in exported:
-        if name.startswith("_web_"):
+        if name.startswith(("_web_", "_cozy_")):
             assert re.search(r"EMSCRIPTEN_KEEPALIVE[^;{]*\b" + name[1:] + r"\(",
                              "".join(path.read_text() for path in Path("port/web/src").glob("*.c"))), name
 

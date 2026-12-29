@@ -1,0 +1,87 @@
+/* The page can ask for a save, but only the game thread may revert or write it. */
+#include "harness.h"
+
+#define HALO_WEB 1
+#define EMSCRIPTEN_KEEPALIVE
+#define GAME_STATE_SIZE 4096
+#define game_state_note_event(event) ((void)0)
+enum { _scenario_type_solo, _scenario_type_multiplayer, _game_connection_local = 0 };
+static struct scenario { int type; } scenario;
+static struct game_state_header { unsigned long checksum; } header;
+static struct { void *base_address; struct game_state_header *header; boolean saved_game_valid; } game_state_globals;
+static int menu, connection, coop, mcc, missing, in_game = 1, level, player_spawn_count = 1;
+static int writes, reverts, fail_revert, fail_write;
+static struct scenario *global_scenario_try_and_get(void) { return missing ? NULL : &scenario; }
+static int main_menu_is_loaded(void) { return menu; }
+static int main_get_current_solo_level(void) { return level; }
+static int game_connection(void) { return connection; }
+static int game_in_progress(void) { return in_game; }
+static int network_coop_active(void) { return coop; }
+static int mcc_cache_tags_loaded(void) { return mcc; }
+
+static void game_state_revert(void)
+{
+	reverts++;
+	if (fail_revert)
+		game_state_globals.saved_game_valid = FALSE;
+}
+
+static boolean game_state_write_to_persistent_storage(void *buffer, unsigned long *checksum, long size, long bytes)
+{
+	CHECK(checksum == &header.checksum && bytes == GAME_STATE_SIZE && size == sizeof(header), "wrong checkpoint");
+	writes++;
+	return !fail_write;
+}
+
+#include "under_test.inc"
+
+static void request(int result, int expected_reverts, int expected_writes)
+{
+	reverts = writes = 0;
+	CHECK(!cozy_save_checkpoint() && !cozy_save_checkpoint(), "page cannot claim success before the frame");
+	CHECK(cozy_save_checkpoint_pending() && !reverts && !writes, "page touched game state");
+	web_checkpoint_update(main_save_checkpoint);
+	web_checkpoint_update(main_save_checkpoint);
+	CHECK(cozy_save_checkpoint_pending(), "result lost before page read it");
+	CHECK(cozy_save_checkpoint() == result && !cozy_save_checkpoint_pending(), "wrong result, wanted %d", result);
+	CHECK(reverts == expected_reverts && writes == expected_writes, "unexpected revert or write");
+}
+
+int main(void)
+{
+	game_state_globals.header = &header;
+	request(2, 0, 0);
+	game_state_globals.saved_game_valid = TRUE;
+	request(1, 1, 1);
+	menu = TRUE;
+	request(2, 0, 0);
+	menu = FALSE;
+	scenario.type = _scenario_type_multiplayer;
+	request(2, 0, 0);
+	scenario.type = _scenario_type_solo;
+	connection = 1;
+	request(2, 0, 0);
+	connection = 0;
+	coop = TRUE;
+	request(2, 0, 0);
+	coop = FALSE;
+	player_spawn_count = 2;
+	request(2, 0, 0);
+	player_spawn_count = 1;
+	level = NONE;
+	request(2, 0, 0);
+	mcc = TRUE;
+	request(1, 1, 1);
+	in_game = FALSE;
+	request(2, 0, 0);
+	in_game = TRUE;
+	missing = TRUE;
+	request(2, 0, 0);
+	missing = FALSE;
+	fail_write = TRUE;
+	request(0, 1, 1);
+	fail_write = FALSE;
+	fail_revert = TRUE;
+	request(0, 1, 0);
+	return 0;
+}

@@ -427,14 +427,21 @@ void game_state_revert(
 	return;
 }
 
-void game_state_save_to_persistent_storage(
+/* port: report whether Save & Quit wrote the checkpoint */
+boolean game_state_save_to_persistent_storage(
 	void)
 {
 	if (player_spawn_count==1)
 	{
 		game_state_note_event("save and quit");
 		game_state_revert();
-		game_state_write_to_persistent_storage(
+#ifdef HALO_WEB
+		/* port: a failed revert resets the map. Never overwrite a profile
+		with the state the revert rejected. */
+		if (!game_state_globals.saved_game_valid)
+			return FALSE;
+#endif
+		return game_state_write_to_persistent_storage(
 			game_state_globals.base_address,
 			&game_state_globals.header->checksum,
 			sizeof(*game_state_globals.header),
@@ -442,7 +449,7 @@ void game_state_save_to_persistent_storage(
 			GAME_STATE_SIZE);
 	}
 
-	return;
+	return FALSE;
 }
 
 boolean game_state_test_persistent_storage(

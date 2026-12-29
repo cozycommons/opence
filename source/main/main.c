@@ -3588,11 +3588,31 @@ PROFILE_SECTION(main_present_section, "present")
 time, and what an iteration drew shows once it returns (port/web/README.md) */
 static boolean main_loop_iteration(void);
 
+/* port: the page requests Save & Quit between frames (port/web/src/web_main.c).
+A network game can still have the last solo level's name. Check the live map too. */
+void web_checkpoint_update(int (*save)(void));
+
+static int main_save_checkpoint(void)
+{
+	struct scenario *scenario = global_scenario_try_and_get();
+
+	if (main_menu_is_loaded() || !scenario || scenario->type != _scenario_type_solo ||
+		game_connection() != _game_connection_local || network_coop_active() ||
+		player_spawn_count != 1 || !game_in_progress() ||
+		(main_get_current_solo_level() == NONE && !mcc_cache_tags_loaded()) ||
+		!game_state_port_saved_game_valid())
+	{
+		return 2;
+	}
+	return game_state_save_to_persistent_storage() ? 1 : 0;
+}
+
 static void main_loop_web_frame(
 	void)
 {
 	boolean running;
 
+	web_checkpoint_update(main_save_checkpoint); /* port: only the game worker may revert */
 	frame_costs_begin();
 	running = main_loop_iteration();
 	frame_costs_end();
