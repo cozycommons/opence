@@ -5190,7 +5190,7 @@ static struct program_entry *program_get(GLuint vertex_shader, GLuint fragment_s
 	if (!pending && !material_preparing && shader_prepare_needs_pair(shader_hash(vertex_shader), shader_hash(fragment_shader)))
 		shader_prepare_record(shader_start_compile(vertex_shader), shader_start_compile(fragment_shader), shader_hash(vertex_shader), shader_hash(fragment_shader));
 #endif
-	if (last && last_vertex_shader == vertex_shader && last_fragment_shader == fragment_shader)
+	if (last && last->program && last_vertex_shader == vertex_shader && last_fragment_shader == fragment_shader)
 	{
 		program_map_drawn(last);
 		return last;
@@ -5305,7 +5305,7 @@ static struct program_entry *program_get(GLuint vertex_shader, GLuint fragment_s
 				glLinkProgram(prog);
 				entry->program = prog;
 				web_queue_prepared_program(entry, prog, plasma_model, modern_shadow);
-				return entry;
+				return entry->program ? entry : NULL;
 			}
 			entry->linking = glCreateProgram();
 			web_link_began = began;
@@ -5437,14 +5437,35 @@ struct web_prepared_program
 static struct web_prepared_program *web_prepared;
 static unsigned web_prepared_count, web_prepared_capacity;
 
+static unsigned web_collect_program(struct program_entry *entry, GLuint program, BOOL plasma_model, BOOL modern_shadow)
+{
+	GLint status = 0;
+
+	glGetProgramiv(program, GL_LINK_STATUS, &status);
+	if (!status)
+	{
+		glDeleteProgram(program);
+		entry->program = 0;
+		return 0;
+	}
+	entry->program = program;
+	program_initialize(entry, plasma_model, modern_shadow);
+	return 1;
+}
+
 static void web_queue_prepared_program(struct program_entry *entry, GLuint program, BOOL plasma_model, BOOL modern_shadow)
 {
 	struct web_prepared_program *next;
 	if (web_prepared_count == web_prepared_capacity)
 	{
 		unsigned capacity = web_prepared_capacity ? web_prepared_capacity * 2 : 64;
-		next = realloc(web_prepared, capacity * sizeof(*next));
-		if (!next) return;
+		next = capacity && capacity <= ~0UL / sizeof(*next) ? realloc(web_prepared, capacity * sizeof(*next)) : NULL;
+		if (!next)
+		{
+			/* The entry is cached already. Finish it here if it cannot wait in the batch. */
+			web_collect_program(entry, program, plasma_model, modern_shadow);
+			return;
+		}
 		web_prepared = next;
 		web_prepared_capacity = capacity;
 	}
@@ -5457,7 +5478,7 @@ static void web_queue_prepared_program(struct program_entry *entry, GLuint progr
 
 static void web_finish_prepared_programs(void)
 {
-	unsigned pending = web_prepared_count, linked = 0;
+	unsigned pending = web_prepared_count, linked = 0, waits = 0;
 	int parallel;
 	Uint64 start;
 
@@ -5470,12 +5491,12 @@ static void web_finish_prepared_programs(void)
 		unsigned i, waiting = 0;
 		/* Collect every ready link before yielding the worker. As in
 		web_link_finish, fall back to link status if completion never arrives. */
-		int poll = parallel && SDL_GetTicks() - start < WEB_LINK_SKIP_MILLISECONDS;
+		int poll = parallel && waits < WEB_LINK_SKIP_MILLISECONDS &&
+			SDL_GetTicks() - start < WEB_LINK_SKIP_MILLISECONDS;
 
 		for (i = 0; i < pending; i++)
 		{
 			struct web_prepared_program *item = &web_prepared[i];
-			GLint status = 0;
 
 			if (poll)
 			{
@@ -5487,21 +5508,14 @@ static void web_finish_prepared_programs(void)
 					continue;
 				}
 			}
-			glGetProgramiv(item->program, GL_LINK_STATUS, &status);
-			if (status)
-			{
-				item->entry->program = item->program;
-				program_initialize(item->entry, item->plasma_model, item->modern_shadow);
-				linked++;
-			}
-			else
-			{
-				glDeleteProgram(item->program);
-				item->entry->program = 0;
-			}
+			linked += web_collect_program(item->entry, item->program, item->plasma_model, item->modern_shadow);
 		}
 		pending = waiting;
-		if (pending) SDL_Delay(1);
+		if (pending)
+		{
+			SDL_Delay(1);
+			waits++;
+		}
 	}
 	platform_log("web shader prewarm: linked %u/%u material programs (parallel=%d)",
 		linked, web_prepared_count, parallel);
@@ -8942,7 +8956,8 @@ static void *index_scratch(unsigned long count, unsigned long width)
 {
 	unsigned long size;
 
-	if (count > (~0UL - 15) / width)
+	/* The rounded upload must fit a signed 32-bit GLsizeiptr. */
+	if (count > (0x7fffffffUL - 15) / width)
 		return NULL;
 	size = count * width + (width == sizeof(WORD) ? 2 : 0);
 	if (size > device.index_scratch_size)
@@ -8952,7 +8967,7 @@ static void *index_scratch(unsigned long count, unsigned long width)
 
 		if (!capacity)
 			capacity = 4096;
-		while (capacity < size && capacity <= ~0UL / 2)
+		while (capacity < size && capacity <= 0x7fffffffUL / 2)
 			capacity *= 2;
 		if (capacity < size)
 			capacity = size;
