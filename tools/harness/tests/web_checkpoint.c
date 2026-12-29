@@ -12,6 +12,8 @@ static struct { void *base_address; struct game_state_header *header; boolean sa
 static int menu, connection, coop, mcc, missing, in_game = 1, level, player_spawn_count = 1;
 static int writes, reverts, fail_revert, fail_write;
 static double now;
+static struct { boolean save_map_completed; } main_globals;
+static int playing;
 #define emscripten_get_now() now
 #define frame_costs_begin() ((void)0)
 #define frame_costs_end() ((void)0)
@@ -45,6 +47,15 @@ static boolean game_state_write_to_persistent_storage(void *buffer, unsigned lon
 
 static boolean main_loop_iteration(void)
 {
+	if (playing)
+	{
+		if (main_globals.save_map_completed)
+		{
+			game_state_globals.saved_game_valid = TRUE;
+			main_globals.save_map_completed = FALSE;
+		}
+		return TRUE;
+	}
 	CHECK(!cozy_save_checkpoint(), "unexpected result at exit");
 	return FALSE;
 }
@@ -72,6 +83,15 @@ int main(int argc, char **argv)
 {
 	const char *case_name = argv[1];
 
+	CASE("autosave")
+	{
+		playing = main_globals.save_map_completed = TRUE;
+		cozy_save_checkpoint();
+		main_loop_web_frame();
+		main_loop_web_frame();
+		CHECK(cozy_save_checkpoint() == 1 && writes == 1, "missed the pending autosave");
+		return 0;
+	}
 	CASE("shutdown")
 	{
 		main_loop_web_frame();

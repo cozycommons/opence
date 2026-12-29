@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from harness import build, function, read, run
 
 
-@pytest.mark.parametrize("case", ["exit", "reentry", "late", "expired", "shutdown"])
+@pytest.mark.parametrize("case", ["exit", "reentry", "late", "expired", "shutdown", "autosave"])
 def test_checkpoint_at_frame_boundary(case):
     game = read("source/saved games/game_state.c")
     main = read("source/main/main.c")
