@@ -76,8 +76,10 @@ def code(root=ROOT):
     if has_streams_from(root):
         parts.append(function(renderer, "setup_streams_from"))
     parts += [function(renderer, "setup_streams"), function(renderer, "primitive_mode")]
-    # (quad_indices to draw_sequential_quads, with the conditions between them that choose the build's variant)
-    parts.append(region(function(renderer, "quad_indices"), "draw_sequential_quads"))
+    parts.append(function(renderer, "D3DDevice_Release"))
+    # The pictures can also be built against revisions before the reusable scratch buffer.
+    first = "index_scratch" if "static void *index_scratch(" in renderer else "quad_indices"
+    parts.append(region(function(renderer, first), "draw_sequential_quads"))
     parts.append(region("#define INDEX_CACHE_PAGE_SIZE", "index_cache_get"))
     parts += [function(renderer, "D3DDevice_DrawVertices"), function(renderer, "D3DDevice_DrawIndexedVertices")]
     return "\n".join(parts) + "\n"
@@ -107,7 +109,7 @@ with_the_setting = pytest.mark.skipif(not has_the_setting(), reason="the rendere
 with_streams_from = pytest.mark.skipif(not has_streams_from(), reason="the renderer has no setup_streams_from")
 
 
-@pytest.mark.parametrize("name", ["draws", "all-quads", "full-range"] + STABLE)
+@pytest.mark.parametrize("name", ["draws", "all-quads", "full-range", "scratch", "scratch-release"] + STABLE)
 def test_every_draw_reads_its_vertices(name):
     status, output = case(code(), name)
     assert status == 0, output

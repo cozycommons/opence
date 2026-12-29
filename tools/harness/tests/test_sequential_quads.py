@@ -16,9 +16,9 @@ CASES = ["same-indices", "no-restart-index", "longer-draws", "no-buffer"]
 
 
 def code():
-    """quad_indices to draw_sequential_quads, with the conditions between them that choose each build's variant."""
+    """index_scratch to draw_sequential_quads, with the conditions between them that choose each build's variant."""
     renderer = read("port/linux/src/d3d8_gl.c")
-    first = function(renderer, "quad_indices")
+    first = function(renderer, "index_scratch")
     last = function(renderer, "draw_sequential_quads")
     return renderer[renderer.index(first):renderer.index(last) + len(last)]
 

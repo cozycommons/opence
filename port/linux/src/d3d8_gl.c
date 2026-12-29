@@ -1675,6 +1675,8 @@ struct gl_device
 	unsigned long immediate_capacity;
 
 	GLuint vertex_array;
+	void *index_scratch;
+	unsigned long index_scratch_size;
 	GLuint stream_buffer;
 #ifdef HALO_GLES
 	GLuint stream_buffers[STREAM_BUFFER_RING];
@@ -3993,6 +3995,9 @@ long halo_screen_commit(void)
 
 ULONG WINAPI D3DDevice_Release(void)
 {
+	free(device.index_scratch);
+	device.index_scratch = NULL;
+	device.index_scratch_size = 0;
 	return 1;
 }
 
@@ -5452,36 +5457,51 @@ static void web_queue_prepared_program(struct program_entry *entry, GLuint progr
 
 static void web_finish_prepared_programs(void)
 {
-	unsigned i, linked = 0;
+	unsigned pending = web_prepared_count, linked = 0;
 	int parallel;
-	if (!web_prepared_count) return;
+	Uint64 start;
+
+	if (!pending) return;
 	parallel = emscripten_webgl_enable_extension(
 		emscripten_webgl_get_current_context(), "KHR_parallel_shader_compile") ? 1 : 0;
-	for (i = 0; i < web_prepared_count; i++)
+	start = SDL_GetTicks();
+	while (pending)
 	{
-		struct web_prepared_program *item = &web_prepared[i];
-		GLint status = 0;
-		if (parallel)
+		unsigned i, waiting = 0;
+		/* Collect every ready link before yielding the worker. As in
+		web_link_finish, fall back to link status if completion never arrives. */
+		int poll = parallel && SDL_GetTicks() - start < WEB_LINK_SKIP_MILLISECONDS;
+
+		for (i = 0; i < pending; i++)
 		{
-			GLint ready = 0;
-			while (!ready)
+			struct web_prepared_program *item = &web_prepared[i];
+			GLint status = 0;
+
+			if (poll)
 			{
+				GLint ready = 0;
 				glGetProgramiv(item->program, 0x91B1 /* GL_COMPLETION_STATUS_KHR */, &ready);
-				if (!ready) SDL_Delay(1);
+				if (!ready)
+				{
+					web_prepared[waiting++] = *item;
+					continue;
+				}
+			}
+			glGetProgramiv(item->program, GL_LINK_STATUS, &status);
+			if (status)
+			{
+				item->entry->program = item->program;
+				program_initialize(item->entry, item->plasma_model, item->modern_shadow);
+				linked++;
+			}
+			else
+			{
+				glDeleteProgram(item->program);
+				item->entry->program = 0;
 			}
 		}
-		glGetProgramiv(item->program, GL_LINK_STATUS, &status);
-		if (status)
-		{
-			item->entry->program = item->program;
-			program_initialize(item->entry, item->plasma_model, item->modern_shadow);
-			linked++;
-		}
-		else
-		{
-			glDeleteProgram(item->program);
-			item->entry->program = 0;
-		}
+		pending = waiting;
+		if (pending) SDL_Delay(1);
 	}
 	platform_log("web shader prewarm: linked %u/%u material programs (parallel=%d)",
 		linked, web_prepared_count, parallel);
@@ -8916,11 +8936,40 @@ static GLenum primitive_mode(D3DPRIMITIVETYPE type)
 	}
 }
 
+/* The upload copies its input before the next draw or cache write. Leave
+room for index_upload's rounding and keep the old allocation on failure. */
+static void *index_scratch(unsigned long count, unsigned long width)
+{
+	unsigned long size;
+
+	if (count > (~0UL - 15) / width)
+		return NULL;
+	size = count * width + (width == sizeof(WORD) ? 2 : 0);
+	if (size > device.index_scratch_size)
+	{
+		unsigned long capacity = device.index_scratch_size;
+		void *grown;
+
+		if (!capacity)
+			capacity = 4096;
+		while (capacity < size && capacity <= ~0UL / 2)
+			capacity *= 2;
+		if (capacity < size)
+			capacity = size;
+		grown = realloc(device.index_scratch, capacity);
+		if (!grown)
+			return NULL;
+		device.index_scratch = grown;
+		device.index_scratch_size = capacity;
+	}
+	return device.index_scratch;
+}
+
 /* quads become two triangles each */
 static WORD *quad_indices(const WORD *indices, unsigned long count, unsigned long *out_count)
 {
 	unsigned long quads = count / 4;
-	WORD *result = malloc(quads * 6 * sizeof(WORD) + 2);
+	WORD *result = quads <= ~0UL / 6 ? index_scratch(quads * 6, sizeof(WORD)) : NULL;
 	unsigned long quad;
 
 	/* (out of memory: none, and the draw is dropped) */
@@ -8989,14 +9038,13 @@ static GLuint create_sequential_quad_buffer(void)
 			buffer = 0;
 		}
 	}
-	free(indices);
 	return buffer;
 }
 #endif
 
 /* A quad past the 16-bit range, or at WebGL's restart index. Make
 the indices wide from the start so the next quad does not wrap to 0. */
-static void draw_wide_quads(unsigned long first, unsigned long vertices)
+static void draw_wide_quads(unsigned long first, unsigned long vertices, const WORD *source)
 {
 	unsigned long count, index;
 	GLuint *indices;
@@ -9004,19 +9052,18 @@ static void draw_wide_quads(unsigned long first, unsigned long vertices)
 	if (vertices / 4 > (~0UL - 15) / (6 * sizeof(GLuint)))
 		return;
 	count = vertices / 4 * 6;
-	indices = malloc(count * sizeof(GLuint));
+	indices = index_scratch(count, sizeof(GLuint));
 	if (!indices)
 		return;
 	for (index = 0; index < count; index += 6, first += 4)
 	{
-		indices[index] = indices[index + 3] = (GLuint)first;
-		indices[index + 1] = (GLuint)(first + 1);
-		indices[index + 2] = indices[index + 4] = (GLuint)(first + 2);
-		indices[index + 5] = (GLuint)(first + 3);
+		indices[index] = indices[index + 3] = source ? source[first] : (GLuint)first;
+		indices[index + 1] = source ? source[first + 1] : (GLuint)(first + 1);
+		indices[index + 2] = indices[index + 4] = source ? source[first + 2] : (GLuint)(first + 2);
+		indices[index + 5] = source ? source[first + 3] : (GLuint)(first + 3);
 	}
 	glDrawElements(GL_TRIANGLES, (GLsizei)count, GL_UNSIGNED_INT,
 		(const void *)index_upload(indices, count * sizeof(GLuint)));
-	free(indices);
 }
 
 static void draw_sequential_quads(unsigned long vertices)
@@ -9035,7 +9082,7 @@ static void draw_sequential_quads(unsigned long vertices)
 #ifdef HALO_WEB
 	if (vertices >= 65536)
 	{
-		draw_wide_quads(0, vertices);
+		draw_wide_quads(0, vertices, NULL);
 		return;
 	}
 #endif
@@ -9044,7 +9091,6 @@ static void draw_sequential_quads(unsigned long vertices)
 	{
 		glDrawElements(GL_TRIANGLES, (GLsizei)count, GL_UNSIGNED_SHORT,
 			(const void *)index_upload(indices, count * sizeof(WORD)));
-		free(indices);
 	}
 }
 
@@ -9212,7 +9258,7 @@ static BOOL index_cache_write(const struct index_cache_entry *entry, unsigned lo
 		state_element_array_buffer(*buffer);
 		glBufferData(GL_ELEMENT_ARRAY_BUFFER, INDEX_CACHE_PAGE_SIZE, NULL, GL_STATIC_DRAW);
 	}
-	rebased = malloc(entry->count * sizeof(WORD) + 2);
+	rebased = index_scratch(entry->count, sizeof(WORD));
 	if (!rebased)
 		return FALSE;
 	for (index = 0; index < entry->count; index++)
@@ -9220,7 +9266,6 @@ static BOOL index_cache_write(const struct index_cache_entry *entry, unsigned lo
 	state_element_array_buffer(*buffer);
 	host_gl_buffer_write(GL_ELEMENT_ARRAY_BUFFER, (unsigned int)(entry->offset % INDEX_CACHE_PAGE_SIZE),
 		(unsigned int)(entry->count * sizeof(WORD)), rebased);
-	free(rebased);
 	return TRUE;
 }
 
@@ -9517,6 +9562,16 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 	count = vertex_count;
 	if (primitive_type == D3DPT_QUADLIST)
 	{
+#ifdef HALO_WEB
+		/* Expand straight into wide scratch. Growing it after quad_indices
+		would invalidate the 16-bit input. */
+		if (!xgpu_capabilities.base_vertex && maximum - minimum == 0xffff)
+		{
+			draw_wide_quads(0, vertex_count, index_data);
+			stats.streamed_bytes += vertex_count / 4 * 6 * (sizeof(GLuint) - sizeof(WORD));
+			return;
+		}
+#endif
 		indices = quad_indices(index_data, vertex_count, &count);
 		if (!indices)
 			return;
@@ -9533,7 +9588,7 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 		{
 			/* No rebase can avoid index 65535. In a 32-bit draw
 			it is an ordinary vertex, as it is for Direct3D. */
-			GLuint *wide = count <= (~0UL - 15) / sizeof(GLuint) ? malloc(count * sizeof(GLuint)) : NULL;
+			GLuint *wide = index_scratch(count, sizeof(GLuint));
 
 			if (wide)
 			{
@@ -9541,20 +9596,15 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 					wide[index] = source[index];
 				glDrawElements(primitive_mode(primitive_type), (GLsizei)count, GL_UNSIGNED_INT,
 					(const void *)index_upload(wide, count * sizeof(GLuint)));
-				free(wide);
 				stats.streamed_bytes += count * (sizeof(GLuint) - sizeof(WORD));
 			}
-			free(indices);
 			return;
 		}
 #endif
-		rebased = malloc(count * sizeof(WORD) + 2);
-
+		/* Expanded quads can be rebased in place. */
+		rebased = indices ? indices : index_scratch(count, sizeof(WORD));
 		if (!rebased)
-		{
-			free(indices);
 			return;
-		}
 		for (index = 0; index < count; index++)
 			rebased[index] = (WORD)(source[index] - minimum);
 		index_offset = index_upload(rebased, count * sizeof(WORD));
@@ -9563,8 +9613,6 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 			index_cache_uploaded(remembered, device.index_buffer, index_offset, FALSE);
 #endif
 		glDrawElements(primitive_mode(primitive_type), (GLsizei)count, GL_UNSIGNED_SHORT, (const void *)index_offset);
-		free(rebased);
-		free(indices);
 		return;
 	}
 #endif
@@ -9576,7 +9624,6 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 #endif
 	glDrawElementsBaseVertex(primitive_mode(primitive_type), (GLsizei)count, GL_UNSIGNED_SHORT,
 		(const void *)index_offset, -(GLint)minimum);
-	free(indices);
 }
 
 #ifndef HALO_GLES
@@ -9889,7 +9936,7 @@ void WINAPI D3DDevice_End(void)
 	}
 	if (type == D3DPT_QUADLIST && first_vertex)
 	{
-		draw_wide_quads(first_vertex, count);
+		draw_wide_quads(first_vertex, count, NULL);
 	}
 	else if (type == D3DPT_QUADLIST)
 	{

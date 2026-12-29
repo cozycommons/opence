@@ -31,6 +31,8 @@ def code():
         region("#define INDEX_RANGE_SLOTS", "index_extent"),
         region("#define WEB_CHUNK_VERTEX_SHIFT", "web_chunks_begin_frame"),
         function(renderer, "index_upload"),
+        function(renderer, "index_scratch"),
+        function(renderer, "draw_wide_quads"),
         region("#define INDEX_CACHE_PAGE_SIZE", "index_cache_get"),
         function(renderer, "D3DDevice_DrawIndexedVertices"),
     ])

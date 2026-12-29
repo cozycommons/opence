@@ -24,7 +24,12 @@ typedef unsigned int GLenum;
 
 enum { BUFFERS = 4, STREAM = 1 };
 
-static struct { GLuint index_buffer, sequential_quad_buffer; } device;
+static struct
+{
+	GLuint index_buffer, sequential_quad_buffer;
+	void *index_scratch;
+	unsigned long index_scratch_size;
+} device;
 static struct { WORD *indices; unsigned long count; } buffers[BUFFERS];
 static GLuint bound, made, deleted;
 /* the size the driver says the buffer has, less this */
@@ -113,9 +118,9 @@ static void glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *
 static void check_draw(unsigned long vertices)
 {
 	unsigned long expected_count, index;
-	WORD *expected = quad_indices(NULL, vertices, &expected_count);
+	static const unsigned corners[6] = { 0, 1, 2, 0, 2, 3 };
 
-	CHECK(expected, "memory");
+	expected_count = vertices / 4 * 6;
 	drawn = NULL;
 	drawn_count = 0;
 	draw_sequential_quads(vertices);
@@ -129,10 +134,11 @@ static void check_draw(unsigned long vertices)
 	{
 		GLuint value = index_bytes == sizeof(WORD) ? ((WORD *)drawn)[index] : ((GLuint *)drawn)[index];
 
-		CHECK(value == expected[index], "%lu vertices: index %lu is %u, not %u", vertices, index,
-			(unsigned)value, (unsigned)expected[index]);
+		WORD expected = (WORD)(index / 6 * 4 + corners[index % 6]);
+
+		CHECK(value == expected, "%lu vertices: index %lu is %u, not %u", vertices, index,
+			(unsigned)value, (unsigned)expected);
 	}
-	free(expected);
 }
 
 int main(int argc, char **argv)

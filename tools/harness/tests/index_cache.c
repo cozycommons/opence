@@ -39,6 +39,8 @@ enum { GL_BUFFERS = 8192, BASE_VERTEX = 1000 };
 static struct
 {
 	unsigned long frame, buffer_ring, draw_serial, index_serial, index_offset, index_capacity, stream_capacity;
+	void *index_scratch;
+	unsigned long index_scratch_size;
 	unsigned long base_vertex_index;
 	GLuint index_buffer, index_buffers[STREAM_BUFFER_RING], stream_buffers[STREAM_BUFFER_RING];
 } device;

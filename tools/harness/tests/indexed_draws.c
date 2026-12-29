@@ -16,6 +16,7 @@ with WebGL 2 and each frame's pixels are hashed, for one build of the renderer t
 
 typedef unsigned short WORD;
 typedef unsigned int UINT;
+typedef unsigned long ULONG;
 typedef int BOOL;
 typedef int D3DPRIMITIVETYPE;
 
@@ -73,6 +74,8 @@ static struct
 	unsigned long frame, buffer_ring, draw_serial;
 	unsigned long index_serial, index_offset, index_capacity;
 	unsigned long stream_serial, stream_offset, stream_capacity;
+	void *index_scratch;
+	unsigned long index_scratch_size;
 	unsigned long base_vertex_index;
 	GLuint index_buffer, stream_buffer, index_buffers[STREAM_BUFFER_RING], stream_buffers[STREAM_BUFFER_RING];
 	GLuint vertex_array, sequential_quad_buffer;
@@ -381,7 +384,16 @@ static BOOL mirror_range(unsigned long address, unsigned long size, GLuint *buff
 	return TRUE;
 }
 
+#ifndef PICTURES
+static unsigned heap_calls, refuse_growth;
+#define malloc(n) (heap_calls++, malloc(n))
+#define realloc(p, n) (heap_calls++, refuse_growth ? NULL : realloc(p, n))
+#define free(p) (heap_calls++, free(p))
+#endif
 #include "under_test.inc"
+#undef malloc
+#undef realloc
+#undef free
 
 /* ---------- the scenes' vertices */
 
@@ -966,6 +978,67 @@ int main(int argc, char **argv)
 	return 0;
 #else
 	world_new();
+	CASE("scratch-release")
+	{
+		void *original = device.index_scratch;
+		unsigned long capacity = device.index_scratch_size, count;
+
+		CHECK(original && capacity, "no scratch for initial quads");
+		heap_calls = 0;
+		CHECK(!quad_indices(NULL, ~0UL, &count) && !count && !heap_calls, "overflow in quad expansion");
+		CHECK(!index_scratch(~0UL / sizeof(GLuint), sizeof(GLuint)) && !heap_calls, "upload rounding overflow");
+		refuse_growth = 1;
+		CHECK(!index_scratch(capacity, sizeof(GLuint)), "expected allocation failure");
+		refuse_growth = 0;
+		CHECK(device.index_scratch_size == capacity && index_scratch(4, sizeof(WORD)) == original,
+			"failed growth lost the old allocation");
+		heap_calls = 0;
+		D3DDevice_Release();
+		CHECK(heap_calls == 1 && !device.index_scratch && !device.index_scratch_size, "release did not free index scratch");
+		heap_calls = 0;
+		CHECK(create_sequential_quad_buffer() && heap_calls, "new device used old scratch");
+		D3DDevice_Release();
+		return 0;
+	}
+	CASE("scratch")
+	{
+		WORD quad[] = { 9, 12, 17, 10 };
+		WORD wide[] = { 0, 15, 65535, 21 };
+		WORD kept[] = { 10, 11, 12 };
+		struct array triangle = { quad, 3 }, full = { wide, 3 }, stable = { kept, 3 };
+		unsigned long index;
+		static const unsigned corners[] = { 0, 1, 2, 0, 2, 3 };
+
+		for (frame = 0; frame < 2 * STREAM_BUFFER_RING + 4; frame++)
+		{
+			heap_calls = 0;
+			streams_set(&declaration_plain, vertices_quads, 12, NULL, 0, 0);
+			draw_quads(0, 65540);
+			streams_set(&declaration_plain, vertices_many, 12, NULL, 0, 0);
+			quad[0] = 4 + frame % 4;
+			draw_indexed(&triangle);
+			/* Keep an array after warm-up so the cache writes it to every ring buffer. */
+			if (frame == STREAM_BUFFER_RING + 1)
+				kept[0]++;
+			draw_indexed(&stable);
+			draw_indexed(&full);
+			for (index = 0; index < 2; index++)
+			{
+				WORD *source = index ? wide : quad;
+				unsigned long at;
+
+				expect(GL_TRIANGLES, 6);
+				for (at = 0; at < 6; at++)
+					expected.vertices[at] = source[corners[at]];
+				D3DDevice_DrawIndexedVertices(D3DPT_QUADLIST, 4, source);
+				expect_drawn();
+			}
+			if (frame >= STREAM_BUFFER_RING + 2)
+				CHECK(!heap_calls, "%u heap calls after warm-up", heap_calls);
+			frame_end();
+		}
+		return 0;
+	}
 	CASE("all-quads")
 	{
 		streams_set(&declaration_plain, vertices_quads, 12, NULL, 0, 0);
