@@ -33,6 +33,7 @@ function browserNew() {
         return expression === 'window.heldByTheMachine === true' ? page.scripts.some((source) => source.includes('heldByTheMachine')) : expression;
       },
       click: async (selector) => { done.push('click ' + selector); },
+      fill: async (selector, value) => { done.push('fill ' + selector + ' ' + value); },
       close: async () => { page.closed = true; done.push('close page'); },
     };
     context.made.push(page);
@@ -113,6 +114,18 @@ test('a page where the script did not take hold is sent no click', async () => {
   assert.ok(!browser.done.some((entry) => entry.startsWith('click')));
 });
 
+test('text is typed into a page only where the script took hold', async () => {
+  const { newPage, fill } = await helper;
+  const browser = browserNew();
+  const held = await newPage(browser, {}, guarded);
+  await fill(held, '#name', 'somebody', {}, guarded);
+  assert.strictEqual(browser.done.at(-1), 'fill #name somebody');
+  assert.strictEqual(browser.done.at(-2), 'evaluate window.heldByTheMachine === true');
+  const loose = await newPage(browser, {}, {});
+  await assert.rejects(fill(loose, '#name', 'somebody', {}, { TEST_BROWSER_READY: guarded.TEST_BROWSER_READY }), /no click or key is sent/);
+  assert.strictEqual(browser.done.filter((entry) => entry.startsWith('fill')).length, 1);
+});
+
 test("a profile's page is one made after the script, and its first page is closed unused", async () => {
   const { persistentContext } = await helper;
   const browser = browserNew();
@@ -127,9 +140,18 @@ test('every browser test opens its pages and clicks through test_browser.mjs', (
   const tests = fs.readdirSync(__dirname).filter((name) => name.endsWith('.mjs') && name !== 'test_browser.mjs');
   const browsers = tests.filter((name) => /require\('playwright'\)/.test(fs.readFileSync(path.join(__dirname, name), 'utf8')));
   assert.ok(browsers.includes('smoke.mjs') && browsers.includes('rooms.mjs') && browsers.length >= 6, browsers.join(' '));
+  // (and the browser tests elsewhere in the tree: every file that asks for Playwright)
+  const tools = path.join(__dirname, '../../../tools');
+  for (const folder of fs.readdirSync(tools, { withFileTypes: true }).filter((entry) => entry.isDirectory())) {
+    for (const name of fs.readdirSync(path.join(tools, folder.name)).filter((file) => /\.m?js$/.test(file))) {
+      const file = path.join('../../../tools', folder.name, name);
+      if (/require\('playwright'\)/.test(fs.readFileSync(path.join(__dirname, file), 'utf8'))) browsers.push(file);
+    }
+  }
+  assert.ok(browsers.some((name) => name.endsWith(path.join('server_ui_tests', 'browser.mjs'))), browsers.join(' '));
   for (const name of browsers) {
     const source = fs.readFileSync(path.join(__dirname, name), 'utf8');
-    assert.match(source, /from '\.\/test_browser\.mjs'/, name);
+    assert.match(source, /from '(\.|\.\.\/\.\.\/port\/web\/tests)\/test_browser\.mjs'/, name);
     // (the browser's own ways to a page or a context, and a click or a key sent to a page directly)
     for (const direct of [/\bbrowser\.new(Page|Context)\(/, /\.launchPersistentContext\(/, /\.addInitScript\(/,
       /\.(click|dblclick|tap|press|type|fill)\(/, /\.(keyboard|mouse|touchscreen)\./]) {

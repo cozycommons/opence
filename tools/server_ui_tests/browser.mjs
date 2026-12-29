@@ -8,9 +8,11 @@
 //
 //     node tools/server_ui_tests/browser.mjs [chromium] [firefox]
 //
-// (with Playwright where Node finds it: NODE_PATH, as port/web/tests' do)
+// (with Playwright where Node finds it: NODE_PATH, as port/web/tests' do,
+// and with their way to a page, which takes a machine's start-up script)
 
 import { createRequire } from 'node:module';
+import { click, fill, newPage } from '../../port/web/tests/test_browser.mjs';
 
 const require = createRequire(import.meta.url);
 const playwright = require('playwright');
@@ -23,10 +25,10 @@ try {
   for (const kind of kinds) {
     const browser = await playwright[kind].launch({ headless: true });
     try {
-      const page = await browser.newPage();
+      const page = await newPage(browser);
       await page.goto(sim.url + '/');
-      await page.fill('#login-password', 'opence-admin');
-      await page.click('#login-button');
+      await fill(page, '#login-password', 'opence-admin');
+      await click(page, '#login-button');
       await page.waitForFunction(() => document.querySelector('#login').hidden, null, { timeout: 15000 })
         .catch(() => {});
       const signedIn = await page.evaluate(() => document.querySelector('#login').hidden);
