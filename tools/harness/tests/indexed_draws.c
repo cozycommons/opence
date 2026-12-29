@@ -988,6 +988,7 @@ int main(int argc, char **argv)
 		CHECK(!quad_indices(NULL, ~0UL, &count) && !count && !heap_calls, "overflow in quad expansion");
 		CHECK(!index_scratch(~0UL / sizeof(GLuint), sizeof(GLuint)) && !heap_calls, "upload rounding overflow");
 		refuse_growth = 1;
+		CHECK(!index_scratch(0x20000000UL, sizeof(GLuint)) && !heap_calls, "overflow in signed GL buffer size");
 		CHECK(!index_scratch(capacity, sizeof(GLuint)), "expected allocation failure");
 		refuse_growth = 0;
 		CHECK(device.index_scratch_size == capacity && index_scratch(4, sizeof(WORD)) == original,
