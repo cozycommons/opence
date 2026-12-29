@@ -783,7 +783,7 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
                 outputs=tool_object,
                 rule="linux_cc",
                 inputs=tool,
-                implicit=sysroot_inputs,
+                implicit=[*sysroot_inputs, *implicit_inputs],
                 variables={"cflags": " ".join([posix_cflags, f"-I{ZLIB_DIR}", *ZLIB_DEFINES, posix_extra])},
             )
             # (and the Custom Edition maps' loader, cache_file_formats.c)
