@@ -605,6 +605,50 @@ static void game_state_header_terminate(
 	}
 }
 
+#ifdef HALO_WEB
+/* port: port/web/src/web_main.c writes the copy beside the old save. */
+int web_write_checkpoint(const char *path, const void *image, unsigned long size);
+
+/* A player can stay after the page asks to leave. Validate and checksum
+a private copy, leaving both the live game and its revert image alone. */
+boolean game_state_web_save_checkpoint(void)
+{
+	char path[256];
+	struct game_state_header *image;
+	unsigned long bytes_read, checksum;
+	boolean written = FALSE;
+
+	if (!xbox_game_state_globals.file_open || !xbox_game_state_globals.file_valid_for_read ||
+		xbox_game_state_globals.buffer_size != GAME_STATE_SIZE ||
+		!game_state_get_persistent_storage_path(path) || strlen(path) + sizeof("savegame.bin") > sizeof(path))
+		return FALSE;
+	strcat(path, "savegame.bin");
+	image = malloc(GAME_STATE_SIZE);
+	if (!image)
+		return FALSE;
+	if (web_revert_buffer && web_revert_buffer_size == GAME_STATE_SIZE)
+		memcpy(image, web_revert_buffer, GAME_STATE_SIZE);
+	else if (SetFilePointer(xbox_game_state_globals.handle, 0, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER ||
+		!ReadFile(xbox_game_state_globals.handle, image, GAME_STATE_SIZE, &bytes_read, NULL) ||
+		bytes_read != GAME_STATE_SIZE)
+	{
+		free(image);
+		return FALSE;
+	}
+	game_state_header_terminate(image, sizeof(*image));
+	if (game_state_web_checkpoint_valid(image))
+	{
+		image->checksum = 0;
+		crc_new(&checksum);
+		crc_checksum_buffer(&checksum, image, GAME_STATE_SIZE);
+		image->checksum = checksum;
+		written = web_write_checkpoint(path, image, GAME_STATE_SIZE);
+	}
+	free(image);
+	return written;
+}
+#endif
+
 boolean game_state_read_header_from_persistent_storage(
 	void *header,
 	unsigned long *header_checksum,

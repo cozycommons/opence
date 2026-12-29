@@ -11,6 +11,47 @@ static struct game_state_header { unsigned long checksum; } header;
 static struct { void *base_address; struct game_state_header *header; boolean saved_game_valid; } game_state_globals;
 static int menu, connection, coop, mcc, missing, in_game = 1, level, player_spawn_count = 1;
 static int writes, reverts, fail_revert, fail_write;
+static int short_read, fail_step, closed, removed, replaced;
+static struct { int file_open, file_valid_for_read, buffer_size, handle; } xbox_game_state_globals =
+	{ TRUE, TRUE, GAME_STATE_SIZE, 1 };
+static unsigned char saved[GAME_STATE_SIZE];
+static void *web_revert_buffer = saved;
+static unsigned long web_revert_buffer_size = GAME_STATE_SIZE;
+#define game_state_get_persistent_storage_path(path) (strcpy(path, "profile/") != NULL)
+#define game_state_header_terminate(image, size) ((void)0)
+#define game_state_header_valid(image, halt) (!fail_revert)
+#define game_state_image_valid(image, size) ((image) != (void *)saved && (image) != &header)
+#define crc_new(sum) (*(sum) = 0)
+#define crc_checksum_buffer(sum, image, size) (*(sum) += ((byte *)(image))[size-1])
+#define FILE_BEGIN 0
+#define INVALID_SET_FILE_POINTER (-1)
+#define SetFilePointer(handle, pos, high, origin) 0
+#define ReadFile(handle, image, size, count, overlap) (memcpy(image, saved, size), *(count) = (size) - short_read, 1)
+#define platform_translate_path(path, target, size) strcpy(target, path)
+#define fopen(path, mode) (fail_step == 1 ? NULL : stdout)
+#define fwrite(image, width, size, file) fake_write(image, size)
+#define fflush(file) (fail_step == 3)
+#define fsync(fd) (fail_step == 4)
+#define fclose(file) (closed++, fail_step == 5)
+#define rename(from, to) fake_replace(from, to)
+#define remove(path) (++removed)
+
+static unsigned long fake_write(const struct game_state_header *image, unsigned long size)
+{
+	CHECK(size == GAME_STATE_SIZE && image->checksum == 42, "wrong image or checksum");
+	writes++;
+	return fail_write || fail_step == 2 ? size - 1 : size;
+}
+
+static int fake_replace(const char *from, const char *to)
+{
+	CHECK(closed && !strcmp(from, "profile/savegame.bin.tmp") && !strcmp(to, "profile/savegame.bin"),
+		"published before close or to wrong profile");
+	if (fail_step == 6)
+		return -1;
+	replaced++;
+	return 0;
+}
 static double now;
 static struct { boolean save_map_completed; } main_globals;
 static int playing;
@@ -83,6 +124,39 @@ int main(int argc, char **argv)
 {
 	const char *case_name = argv[1];
 
+	saved[GAME_STATE_SIZE - 1] = 42;
+	game_state_globals.header = &header;
+	CASE("menu")
+	{
+		game_state_globals.saved_game_valid = TRUE;
+		CHECK(game_state_save_to_persistent_storage() && reverts == 1 && writes == 1, "menu Save & Quit");
+		fail_revert = TRUE;
+		CHECK(!game_state_save_to_persistent_storage() && writes == 1, "wrote after failed revert");
+		return 0;
+	}
+	CASE("storage")
+	{
+		game_state_globals.saved_game_valid = TRUE;
+		for (fail_step = 1; fail_step <= 6; fail_step++)
+		{
+			closed = removed = 0;
+			request(0, 0, fail_step == 1 ? 0 : 1);
+			CHECK(!replaced && closed == (fail_step != 1) && removed == closed, "damaged previous save");
+		}
+		fail_step = 0;
+		request(1, 0, 1);
+		CHECK(replaced == 1 && !saved[0] && !header.checksum, "changed play or revert image");
+		return 0;
+	}
+	CASE("fallback")
+	{
+		game_state_globals.saved_game_valid = TRUE;
+		web_revert_buffer = NULL;
+		request(1, 0, 1);
+		short_read = TRUE;
+		request(0, 0, 0);
+		return 0;
+	}
 	CASE("autosave")
 	{
 		playing = main_globals.save_map_completed = TRUE;
@@ -123,7 +197,6 @@ int main(int argc, char **argv)
 		CHECK(!writes && !cozy_save_checkpoint() && !cozy_save_checkpoint_pending(), "late write");
 		return 0;
 	}
-	game_state_globals.header = &header;
 	request(2, 0, 0);
 	game_state_globals.saved_game_valid = TRUE;
 	request(1, 0, 1);

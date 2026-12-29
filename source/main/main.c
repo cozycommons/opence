@@ -3588,7 +3588,7 @@ PROFILE_SECTION(main_present_section, "present")
 time, and what an iteration drew shows once it returns (port/web/README.md) */
 static boolean main_loop_iteration(void);
 
-/* port: the page requests Save & Quit between frames (port/web/src/web_main.c).
+/* port: the page requests the last checkpoint between frames (port/web/src/web_main.c).
 A network game can still have the last solo level's name. Check the live map too. */
 void web_checkpoint_update(int (*save)(void));
 
@@ -3604,7 +3604,7 @@ static int main_save_checkpoint(void)
 	{
 		return 2;
 	}
-	return game_state_save_to_persistent_storage() ? 1 : 0;
+	return game_state_web_save_checkpoint() ? 1 : 0;
 }
 
 static void main_loop_web_frame(
@@ -3612,12 +3612,15 @@ static void main_loop_web_frame(
 {
 	boolean running;
 
-	web_checkpoint_update(main_save_checkpoint); /* port: only the game worker may revert */
+	/* port: let this iteration finish an autosave already announced by the HUD. */
+	if (!main_globals.save_map_completed)
+		web_checkpoint_update(main_save_checkpoint);
 	frame_costs_begin();
 	running = main_loop_iteration();
 	frame_costs_end();
 	if (!running)
 	{
+		web_checkpoint_update(NULL); /* port: no frame remains to service a page request */
 		emscripten_cancel_main_loop();
 		error(_error_silent, "end of saved film");
 		main_exit();

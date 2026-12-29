@@ -354,8 +354,12 @@ multiply-adds). `tools/web_build.py` writes the graph.
   caller and drain the request before starting another. Only **1** (written)
   and **2** (no solo campaign checkpoint to save) are safe to leave.
   **0** means busy while pending, otherwise failure. Warn on failure or
-  timeout. Keep the worker alive until completion. This uses Save & Quit,
-  which reverts play to the checkpoint, so request it only on confirmed exit.
+  timeout. Keep the worker alive until completion. Requests and unread
+  results expire after five seconds. A write already in progress may finish
+  later. Drain its failed result before retrying. The worker validates a
+  copy of the solo checkpoint and replaces the previous save only after
+  closing the complete file. A browser without OPFS file moves reports
+  failure. Staying on the page leaves play and the revert point intact.
 - **Frames.** A worker's canvas shows what was drawn when the worker returns
   to its event loop, so `main.c` runs one iteration of the game's loop for
   each of the browser's frames (`emscripten_set_main_loop`) instead of its

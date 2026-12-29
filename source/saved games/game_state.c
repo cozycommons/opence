@@ -891,7 +891,8 @@ static boolean game_state_image_lruv_cache_valid(
 	return game_state_image_data_valid(image, blocks_live, allocation->maximum_count, sizeof(struct lruv_cache_block));
 }
 
-boolean game_state_image_accept(
+/* port: the page can persist a checked copy without loading it into play. */
+static boolean game_state_image_valid(
 	void *image,
 	long size)
 {
@@ -928,6 +929,24 @@ boolean game_state_image_accept(
 		return FALSE;
 	/* port: validate console references before publishing any saved state. */
 	if (!hs_console_state_validate(image, game_state_globals.base_address, size))
+		return FALSE;
+	return TRUE;
+}
+
+#ifdef HALO_WEB
+/* port: reject a checkpoint from another map or player count too. */
+boolean game_state_web_checkpoint_valid(
+	struct game_state_header *image)
+{
+	return game_state_header_valid(image, FALSE) && game_state_image_valid(image, GAME_STATE_SIZE);
+}
+#endif
+
+boolean game_state_image_accept(
+	void *image,
+	long size)
+{
+	if (!game_state_image_valid(image, size))
 		return FALSE;
 	csmemcpy(game_state_globals.base_address, image, size);
 	hs_console_state_restore(); /* port: restore the syntax before threads run. */

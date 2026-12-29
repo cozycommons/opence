@@ -46,6 +46,11 @@ void game_state_port_restamp_revert_time(
 /* port: report whether Save & Quit wrote the checkpoint */
 boolean game_state_save_to_persistent_storage(
 	void);
+#ifdef HALO_WEB
+/* port: persist a copy without reverting the running game. */
+boolean game_state_web_checkpoint_valid(struct game_state_header *image);
+boolean game_state_web_save_checkpoint(void);
+#endif
 boolean game_state_test_persistent_storage(
 	char *map_name,
 	short *difficulty,

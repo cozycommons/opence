@@ -165,7 +165,7 @@ struct encounter_definition {
         "short cluster_index,data_size;struct object_datum *datum;};\n"
         "extern struct data_array *object_header_data;\n")
     funcs = "\n".join(function(native, name) for name in
-                      ("game_state_save", "game_state_save_core", "game_state_image_accept"))
+                      ("game_state_save", "game_state_save_core", "game_state_image_valid", "game_state_image_accept"))
     data_source = (ROOT / "source/memory/data.c").read_text()
     objects = (ROOT / "source/objects/objects.c").read_text()
     grenades = (ROOT / "port/linux/game/mcc_grenades.c").read_text()
