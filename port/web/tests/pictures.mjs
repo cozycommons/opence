@@ -28,6 +28,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { newContext } from './test_browser.mjs';
+import { comparePictures } from './picture_results.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -124,45 +125,7 @@ var Module={print:line=>result.output.push(String(line)),printErr:line=>result.e
     variant.renderer = result.output.find((line) => line.startsWith('renderer: ')) || '';
   }
 
-  const fail = (message) => { failed = true; console.error('FAILED: ' + message); };
-  const firstDifference = (first, second) => {
-    for (let index = 0; index < Math.max(first.length, second.length); index++)
-      if (first[index] !== second[index]) return index;
-    return -1;
-  };
-  console.log(variants[0].renderer);
-  const [reference, ...others] = variants.filter((variant) => !variant.fault);
-  for (const variant of [reference, ...others]) {
-    const frames = variant.frames.map((line) => /^frame (\d+) pixels (\w+ \w+) covered (\d+) error (\w+)$/.exec(line));
-    const expected = Number((/^pictures done: (\d+) frames/.exec(variant.done) || [])[1]);
-    if (variant.exit !== 0 || variant.errors.length) fail(`${variant.name}: exit ${variant.exit}\n${variant.errors.join('\n')}`);
-    if (!expected || frames.length !== expected || frames.some((frame) => !frame)) {
-      fail(`${variant.name}: ${frames.length} frames reported, not ${expected}`);
-      continue;
-    }
-    const covered = frames.map((frame) => Number(frame[3]));
-    const pictures = new Set(frames.map((frame) => frame[2])).size;
-    console.log(`${variant.name}: binary ${variant.binary}, ${frames.length} frames, ${pictures} different pictures, ` +
-      `${Math.min(...covered)} to ${Math.max(...covered)} of 65536 pixels drawn on; ${variant.done.replace(/^pictures done: \d+ frames, /, '')}`);
-    if (frames.some((frame) => frame[4] !== '0')) fail(`${variant.name}: WebGL reported an error`);
-    // (blank or unchanging pictures would compare equal whatever was drawn)
-    if (Math.min(...covered) < 2000) fail(`${variant.name}: a frame with next to nothing drawn`);
-    if (pictures < frames.length / 2) fail(`${variant.name}: the pictures hardly change`);
-  }
-  for (const variant of others) {
-    if (variant.binary === reference.binary) console.log(`${variant.name}: the same binary as ${reference.name}, so this compares nothing`);
-    const difference = firstDifference(reference.frames, variant.frames);
-    if (difference >= 0)
-      fail(`${variant.name}: frame ${difference} is not the picture of ${reference.name}\n  ${reference.frames[difference]}\n  ${variant.frames[difference]}`);
-    else console.log(`${variant.name}: every frame is the picture of ${reference.name}`);
-  }
-  const mine = variants.find((variant) => variant.tree === root && !variant.fault && !variant.stable);
-  for (const variant of variants.filter((variant) => variant.fault)) {
-    const difference = firstDifference(mine.frames, variant.frames);
-    if (difference < 0) fail(`${variant.name}: the same pictures, so the comparison would not see such a fault`);
-    else console.log(`${variant.name}: differs from frame ${difference} on, as it must`);
-  }
-  if (!failed) console.log('pictures: equal');
+  failed = !comparePictures(variants);
 } finally {
   if (browser) await browser.close();
   if (server) server.close();
