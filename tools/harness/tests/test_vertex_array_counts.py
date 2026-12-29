@@ -16,7 +16,8 @@ COSTS = "port/web/src/web_frame_costs.c"
 
 def code():
     costs = read(COSTS)
-    return function(costs, "counted_GenVertexArrays") + "\n" + function(costs, "counted_DeleteVertexArrays") + "\n"
+    names = ("add_web_total", "counted_GenVertexArrays", "counted_DeleteVertexArrays")
+    return "\n".join(function(costs, name) for name in names) + "\n"
 
 
 def case(text, name, words=None):
@@ -42,15 +43,15 @@ def test_the_renderer_makes_and_deletes_through_the_counts():
 
 def test_a_call_that_makes_several_counts_them_all():
     """(negative control) one counted for a call that makes three"""
-    wrong = mutated(code(), "web_shared[_web_vertex_arrays_made] += (int32_t)count;", "web_shared[_web_vertex_arrays_made] += 1;")
+    wrong = mutated(code(), "add_web_total(_web_vertex_arrays_made, (uint32_t)count);", "add_web_total(_web_vertex_arrays_made, 1);")
     status, output = case(wrong, "counted")
     assert status == CHECK_FAILED and "5 vertex arrays were made" in output, output
 
 
 def test_a_delete_counted_as_made_is_seen():
     """(negative control) the two counts in one word"""
-    wrong = mutated(code(), "web_shared[_web_vertex_arrays_deleted] += (int32_t)count;",
-                    "web_shared[_web_vertex_arrays_made] += (int32_t)count;")
+    wrong = mutated(code(), "add_web_total(_web_vertex_arrays_deleted, (uint32_t)count);",
+                    "add_web_total(_web_vertex_arrays_made, (uint32_t)count);")
     status, output = case(wrong, "counted")
     assert status == CHECK_FAILED, output
 

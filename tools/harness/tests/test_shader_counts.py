@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from harness import CHECK_FAILED, build, enum_with, function, mutated, read, run
 
 COSTS = "port/web/src/web_frame_costs.c"
-NAMES = ("counted_ShaderSource", "counted_CompileShader", "counted_LinkProgram")
+NAMES = ("add_web_total", "counted_ShaderSource", "counted_CompileShader", "counted_LinkProgram")
 
 
 def code():
@@ -50,29 +50,29 @@ def test_the_renderer_compiles_and_links_through_the_counts():
 
 def test_a_compile_left_out_of_the_total_is_seen():
     """(negative control) counted for its frame only, as before"""
-    wrong = mutated(code(), "\tweb_shared[_web_shaders_compiled] += 1;\n", "")
+    wrong = mutated(code(), "\tadd_web_total(_web_shaders_compiled, 1);\n", "")
     status, output = case(wrong, "play")
     assert status == CHECK_FAILED and "the loading made 0 shaders" in output, output
 
 
 def test_a_program_made_in_play_that_is_not_counted_is_seen():
     """(negative control) a link left out: a page would call a game that links in play clean"""
-    wrong = mutated(code(), "\tweb_shared[_web_programs_linked] += 1;\n", "")
+    wrong = mutated(code(), "\tadd_web_total(_web_programs_linked, 1);\n", "")
     status, output = case(wrong, "counted")
     assert status == CHECK_FAILED and "2 programs were linked and 0 counted" in output, output
 
 
 def test_a_link_counted_as_a_compile_is_seen():
     """(negative control) the two totals in one word"""
-    wrong = mutated(code(), "\tweb_shared[_web_programs_linked] += 1;\n", "\tweb_shared[_web_shaders_compiled] += 1;\n")
+    wrong = mutated(code(), "\tadd_web_total(_web_programs_linked, 1);\n", "\tadd_web_total(_web_shaders_compiled, 1);\n")
     status, output = case(wrong, "counted")
     assert status == CHECK_FAILED, output
 
 
 def test_a_text_measured_past_its_length_is_seen():
     """(negative control) the length the renderer gives ignored"""
-    wrong = mutated(code(), "lengths && lengths[index] >= 0 ? (int32_t)lengths[index] :\n\t\t\t(int32_t)strlen(strings[index]);",
-                    "(int32_t)strlen(strings[index]);")
+    wrong = mutated(code(), "lengths && lengths[index] >= 0 ? (uint32_t)lengths[index] : (uint32_t)strlen(strings[index]);",
+                    "(uint32_t)strlen(strings[index]);")
     status, output = case(wrong, "counted")
     assert status == CHECK_FAILED and "9 and" in output, output
 

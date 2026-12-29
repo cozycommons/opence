@@ -205,6 +205,17 @@ def test_the_memory_layout_agrees_with_the_sources():
     assert int(re.search(r"const WEB_MEMORY_BYTES = (0x[0-9A-Fa-f]+)", app).group(1), 16) == web_build.WEB_MEMORY_BYTES
 
 
+def test_the_renderer_adds_to_shared_totals_atomically():
+    from harness import function, read
+
+    costs = read("port/web/src/web_frame_costs.c")
+    for call, total in (("ShaderSource", "shader_source_bytes"), ("CompileShader", "shaders_compiled"),
+                        ("LinkProgram", "programs_linked"), ("GenVertexArrays", "vertex_arrays_made"),
+                        ("DeleteVertexArrays", "vertex_arrays_deleted")):
+        assert f"add_web_total(_web_{total}," in function(costs, "counted_" + call)
+    assert "__atomic_fetch_add(" in function(costs, "add_web_total")
+
+
 def test_the_site_holds_the_page_its_fonts_licences_and_version():
     text = graph()
     phony = re.search(r"^build web: phony ([^\n]*)", text, re.M).group(1)

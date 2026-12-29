@@ -399,6 +399,12 @@ static void count_draw(GLenum mode, GLsizei count)
 		costs.counts[_frame_count_triangles] += (uint32_t)count - 2;
 }
 
+/* several threads can add to the same total, which wraps at 32 bits */
+static void add_web_total(int word, uint32_t amount)
+{
+	__atomic_fetch_add((volatile uint32_t *)&web_shared[word], amount, __ATOMIC_RELAXED);
+}
+
 /* (a shader's text, a compile and a link also add to running totals in the
 page's words, whether or not the frames are recorded: the record keeps only
 the last frames, and what matters is whether any came after the loading) */
@@ -408,22 +414,23 @@ static void counted_ShaderSource(GLuint shader, GLsizei count, const GLchar *con
 
 	for (index = 0; index < count; index++)
 	{
-		web_shared[_web_shader_source_bytes] += lengths && lengths[index] >= 0 ? (int32_t)lengths[index] :
-			(int32_t)strlen(strings[index]);
+		uint32_t bytes = lengths && lengths[index] >= 0 ? (uint32_t)lengths[index] : (uint32_t)strlen(strings[index]);
+
+		add_web_total(_web_shader_source_bytes, bytes);
 	}
 	gl.ShaderSource(shader, count, strings, lengths);
 }
 
 static void counted_CompileShader(GLuint shader)
 {
-	web_shared[_web_shaders_compiled] += 1;
+	add_web_total(_web_shaders_compiled, 1);
 	frame_count_add(_frame_count_shaders_compiled, 1);
 	frame_cost_scope(_frame_cost_shaders, gl.CompileShader(shader);)
 }
 
 static void counted_LinkProgram(GLuint program)
 {
-	web_shared[_web_programs_linked] += 1;
+	add_web_total(_web_programs_linked, 1);
 	frame_count_add(_frame_count_shaders_linked, 1);
 	frame_cost_scope(_frame_cost_shaders, gl.LinkProgram(program);)
 }
@@ -536,13 +543,13 @@ static GLenum counted_CheckFramebufferStatus(GLenum target)
 page's words, whether or not the frames are recorded) */
 static void counted_GenVertexArrays(GLsizei count, GLuint *arrays)
 {
-	web_shared[_web_vertex_arrays_made] += (int32_t)count;
+	add_web_total(_web_vertex_arrays_made, (uint32_t)count);
 	gl.GenVertexArrays(count, arrays);
 }
 
 static void counted_DeleteVertexArrays(GLsizei count, const GLuint *arrays)
 {
-	web_shared[_web_vertex_arrays_deleted] += (int32_t)count;
+	add_web_total(_web_vertex_arrays_deleted, (uint32_t)count);
 	gl.DeleteVertexArrays(count, arrays);
 }
 
