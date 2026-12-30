@@ -16,6 +16,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { newPage } from './test_browser.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -47,7 +48,7 @@ try {
     // the clear, which the sandbox cannot resolve as mDNS names)
     const browser = await chromium.launch({ args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
     browsers.push(browser);
-    const page = await browser.newPage();
+    const page = await newPage(browser);
     // Local browser checks must not wait for the public analytics service.
     await page.route('https://nexus.mrbruh.com/**', (route) =>
       route.fulfill({ contentType: 'text/javascript', body: '', headers: { 'Access-Control-Allow-Origin': '*' } }));

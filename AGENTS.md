@@ -41,7 +41,7 @@ ninja android                  # the Android guest image and native libraries
 ninja android_apk              # the APK (Gradle)
 ninja web                      # build/web/site (Emscripten: port/web/README.md)
 ninja windows                  # on Windows, or on Linux after configure.py --windows-cross
-python tools/ci_build.py linux release   # what CI builds
+python tools/ci_build.py linux release   # what CI builds (--pgo=off: with a clang older than 22)
 ```
 
 - `configure.py` writes `build.ninja`; `configure_args` at its top records

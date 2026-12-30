@@ -12,7 +12,9 @@
 #define OPEN_ALWAYS 4
 #define FILE_BEGIN 0
 #define MIN(a,b) ((a)<(b)?(a):(b))
-#define match_vassert(file,line,condition,text) ((void)0)
+#define HALO_WEB 1
+#define match_vassert(file,line,condition,text) CHECK(fail_read || (condition), "fatal storage error")
+#define match_vwarn(file,line,condition,text) ((void)0)
 #define game_state_get_persistent_storage_path(path) (strcpy(path,"profile/") != NULL)
 #define game_state_header_terminate(header,size) ((void)0)
 #define sound_idle() ((void)0)
@@ -21,21 +23,26 @@
 #define crc_checksum_buffer(sum,buffer,size) ((void)0)
 #define game_state_image_accept(image,size) (++accepted)
 #define delete_persistent_storage() (++changes)
-#define CloseHandle(file) (--handles)
 #define SetFilePointer(file,offset,high,origin) (position=(offset))
 #define SetEndOfFile(file) (++changes,length=position,1)
-#define WriteFile(file,buffer,count,written,overlap) (++changes,*(written)=(count),1)
+#define WriteFile(file,buffer,count,written,overlap) (++changes,*(written)=(count)-(short_write == ++writes),1)
 #define ReadFile(file,buffer,count,read,overlap) (memset(buffer,0,count),*(read)=(count),!fail_read)
 
 static unsigned long length, high_word, position;
-static int changes, handles, accepted, fail_read;
+static int changes, handles, accepted, fail_read, fail_open, fail_close, writes, short_write;
+
+static int CloseHandle(int file)
+{
+	handles--;
+	return !fail_close;
+}
 
 static HANDLE CreateFileA(const char *path, int access, int share, void *security, int mode, int flags, void *template)
 {
 	CHECK(!strcmp(path, "profile/savegame.bin"), "wrong save path");
 	if (mode != OPEN_EXISTING || access != GENERIC_READ)
 		changes++;
-	if (mode == OPEN_EXISTING && !length)
+	if (fail_open || (mode == OPEN_EXISTING && !length))
 		return INVALID_HANDLE_VALUE;
 	return ++handles;
 }
@@ -76,9 +83,24 @@ int main(void)
 	check_read(GAME_STATE_SIZE, 0, TRUE);
 	fail_read = TRUE;
 	check_read(GAME_STATE_SIZE, 0, FALSE);
+	fail_read = FALSE;
 	length = GAME_STATE_SIZE-1;
-	game_state_write_to_persistent_storage(image, &checksum, sizeof(checksum), sizeof(image));
+	CHECK(game_state_write_to_persistent_storage(image, &checksum, sizeof(checksum), sizeof(image)), "save failed");
 	CHECK(changes && length == GAME_STATE_SIZE && !handles, "save did not replace the old file");
+	for (short_write = 1; short_write <= 2; short_write++)
+	{
+		writes = 0;
+		CHECK(!game_state_write_to_persistent_storage(image, &checksum, sizeof(checksum), sizeof(image)),
+			"short write reported success");
+		CHECK(!handles, "failed write left a handle open");
+	}
+	short_write = 0;
+	fail_open = TRUE;
+	CHECK(!game_state_write_to_persistent_storage(image, &checksum, sizeof(checksum), sizeof(image)), "open failed");
+	fail_open = FALSE;
+	fail_close = TRUE;
+	CHECK(!game_state_write_to_persistent_storage(image, &checksum, sizeof(checksum), sizeof(image)), "close failed");
+	fail_close = FALSE;
 	length = 0;
 	game_state_create_persistent_storage("profile/");
 	CHECK(length == GAME_STATE_SIZE && !handles, "profile did not create a save");

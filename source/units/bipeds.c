@@ -1532,6 +1532,9 @@ long biped_find_pathfinding_surface_index(
 	return biped->biped.pathfinding_surface_index;
 }
 
+/* port: whether a check of a biped's vectors has failed */
+static boolean biped_vectors_failed = FALSE;
+
 static void biped_verify_object_vectors(
 	long biped_index,
 	char const *state)
@@ -1541,6 +1544,8 @@ static void biped_verify_object_vectors(
 	if (!valid_real_vector3d_axes2(&biped->object.forward, &biped->object.up))
 	{
 		struct biped_definition *definition = biped_definition_get(biped->definition_index);
+
+		biped_vectors_failed = TRUE;
 
 		match_vassert("c:\\halo\\SOURCE\\units\\bipeds.c", 1373, FALSE,
 			csprintf(
@@ -1563,6 +1568,15 @@ static void biped_verify_object_vectors(
 
 	return;
 }
+
+#ifdef HALO_RELEASE
+/* port: a release build logs a failed check and goes on, so one a tick, the
+update's last ("post-update"), finds the bad vectors. The checks after each
+step, some ten a tick for each biped, only name the step: made once a check
+has failed, from the next tick on. */
+#define biped_verify_object_vectors(biped_index, state) \
+	(biped_vectors_failed ? biped_verify_object_vectors(biped_index, state) : (void)0)
+#endif
 
 void biped_preprocess_node_orientations(
 	long biped_index,
@@ -4427,7 +4441,8 @@ boolean biped_update(
 		biped->object.idle_ticks = 0;
 	}
 
-	biped_verify_object_vectors(biped_index, "post-update");
+	/* port: (the function: made every tick) */
+	(biped_verify_object_vectors)(biped_index, "post-update");
 	profile_exit(biped_update_section);
 
 	return TRUE;

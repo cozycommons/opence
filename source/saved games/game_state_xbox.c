@@ -114,6 +114,13 @@ enum
 	GAME_STATE_FILE_SIZE = HALO_PORT_GAME_STATE_SIZE
 };
 
+/* port: report OPFS errors to the page without halting the worker. */
+#ifdef HALO_WEB
+#define persistent_storage_error match_vwarn
+#else
+#define persistent_storage_error match_vassert
+#endif
+
 /* ---------- structures */
 
 struct xbox_game_state_globals_prefix
@@ -557,7 +564,7 @@ static HANDLE game_state_open_persistent_storage(
 						INVALID_SET_FILE_POINTER ||
 					!SetEndOfFile(file))
 				{
-					match_vassert(
+					persistent_storage_error(
 						"c:\\halo\\SOURCE\\saved games\\game_state_xbox.c",
 						491,
 						FALSE,
@@ -571,7 +578,7 @@ static HANDLE game_state_open_persistent_storage(
 		}
 		else
 		{
-			match_vassert(
+			persistent_storage_error(
 				"c:\\halo\\SOURCE\\saved games\\game_state_xbox.c",
 				498,
 				FALSE,
@@ -597,6 +604,50 @@ static void game_state_header_terminate(
 		game_state_header->build_number[NUMBEROF(game_state_header->build_number) - 1] = 0;
 	}
 }
+
+#ifdef HALO_WEB
+/* port: port/web/src/web_main.c writes the copy beside the old save. */
+int web_write_checkpoint(const char *path, const void *image, unsigned long size);
+
+/* A player can stay after the page asks to leave. Validate and checksum
+a private copy, leaving both the live game and its revert image alone. */
+boolean game_state_web_save_checkpoint(void)
+{
+	char path[256];
+	struct game_state_header *image;
+	unsigned long bytes_read, checksum;
+	boolean written = FALSE;
+
+	if (!xbox_game_state_globals.file_open || !xbox_game_state_globals.file_valid_for_read ||
+		xbox_game_state_globals.buffer_size != GAME_STATE_SIZE ||
+		!game_state_get_persistent_storage_path(path) || strlen(path) + sizeof("savegame.bin") > sizeof(path))
+		return FALSE;
+	strcat(path, "savegame.bin");
+	image = malloc(GAME_STATE_SIZE);
+	if (!image)
+		return FALSE;
+	if (web_revert_buffer && web_revert_buffer_size == GAME_STATE_SIZE)
+		memcpy(image, web_revert_buffer, GAME_STATE_SIZE);
+	else if (SetFilePointer(xbox_game_state_globals.handle, 0, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER ||
+		!ReadFile(xbox_game_state_globals.handle, image, GAME_STATE_SIZE, &bytes_read, NULL) ||
+		bytes_read != GAME_STATE_SIZE)
+	{
+		free(image);
+		return FALSE;
+	}
+	game_state_header_terminate(image, sizeof(*image));
+	if (game_state_web_checkpoint_valid(image))
+	{
+		image->checksum = 0;
+		crc_new(&checksum);
+		crc_checksum_buffer(&checksum, image, GAME_STATE_SIZE);
+		image->checksum = checksum;
+		written = web_write_checkpoint(path, image, GAME_STATE_SIZE);
+	}
+	free(image);
+	return written;
+}
+#endif
 
 boolean game_state_read_header_from_persistent_storage(
 	void *header,
@@ -673,7 +724,8 @@ boolean game_state_read_header_from_persistent_storage(
 	return result;
 }
 
-void game_state_write_to_persistent_storage(
+/* port: report whether Save & Quit wrote the checkpoint */
+boolean game_state_write_to_persistent_storage(
 	void *buffer,
 	unsigned long *header_checksum,
 	long header_size,
@@ -683,6 +735,7 @@ void game_state_write_to_persistent_storage(
 	HANDLE file;
 	unsigned long checksum;
 	unsigned long bytes_written;
+	boolean written = FALSE;
 
 	file = game_state_open_persistent_storage(NULL, TRUE);
 	if (file != INVALID_HANDLE_VALUE)
@@ -708,7 +761,7 @@ void game_state_write_to_persistent_storage(
 			!WriteFile(file, saved_header, header_size, &bytes_written, NULL) ||
 			bytes_written != header_size)
 		{
-			match_vassert(
+			persistent_storage_error(
 				"c:\\halo\\SOURCE\\saved games\\game_state_xbox.c",
 				351,
 				FALSE,
@@ -716,12 +769,16 @@ void game_state_write_to_persistent_storage(
 					GetLastError()));
 			delete_persistent_storage();
 		}
+		else
+		{
+			written = TRUE;
+		}
 
 		memcpy(buffer, saved_header, header_size);
-		CloseHandle(file);
+		return CloseHandle(file) && written;
 	}
 
-	return;
+	return FALSE;
 }
 
 void game_state_read_from_persistent_storage(

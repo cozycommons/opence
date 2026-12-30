@@ -1545,9 +1545,10 @@ short main_get_window_count(
 	return single_window ? 1 : PIN(local_player_count(), 1, MAXIMUM_WINDOWS);
 }
 
-#ifdef HALO_PROFILE
+#if defined(HALO_PROFILE) || defined(HALO_WEB)
 /* port: whether the main menu's map is the one loaded (profile_console.c: a
-recording of debug.profile_record_when = "game" waits for another) */
+recording of debug.profile_record_when = "game" waits for another; web exit
+checkpointing skips the main menu map) */
 boolean main_menu_is_loaded(
 	void)
 {
@@ -3588,16 +3589,39 @@ PROFILE_SECTION(main_present_section, "present")
 time, and what an iteration drew shows once it returns (port/web/README.md) */
 static boolean main_loop_iteration(void);
 
+/* port: the page requests the last checkpoint between frames (port/web/src/web_main.c).
+A network game can still have the last solo level's name. Check the live map too. */
+void web_checkpoint_update(int (*save)(void));
+
+static int main_save_checkpoint(void)
+{
+	struct scenario *scenario = global_scenario_try_and_get();
+
+	if (main_menu_is_loaded() || !scenario || scenario->type != _scenario_type_solo ||
+		game_connection() != _game_connection_local || network_coop_active() ||
+		player_spawn_count != 1 || !game_in_progress() ||
+		(main_get_current_solo_level() == NONE && !mcc_cache_tags_loaded()) ||
+		!game_state_port_saved_game_valid())
+	{
+		return 2;
+	}
+	return game_state_web_save_checkpoint() ? 1 : 0;
+}
+
 static void main_loop_web_frame(
 	void)
 {
 	boolean running;
 
+	/* port: let this iteration finish an autosave already announced by the HUD. */
+	if (!main_globals.save_map_completed)
+		web_checkpoint_update(main_save_checkpoint);
 	frame_costs_begin();
 	running = main_loop_iteration();
 	frame_costs_end();
 	if (!running)
 	{
+		web_checkpoint_update(NULL); /* port: no frame remains to service a page request */
 		emscripten_cancel_main_loop();
 		error(_error_silent, "end of saved film");
 		main_exit();

@@ -133,6 +133,8 @@ symbols in this file:
 #include "hs_console_state.h" /* port: port/linux/game/hs_console_state.inl */
 /* port: object_bounds_cache.c's */
 void object_bounds_cache_invalidate(void);
+/* port: object_node_matrices.c's */
+void object_node_matrices_invalidate(void);
 
 /* port: riding taken from the settings after every load (bipeds.c) */
 void bipeds_riding_latch(void);
@@ -209,6 +211,7 @@ static game_state_before_load_proc before_load_procs[] =
 	cluster_partitions_port_forget,
 	/* port: (the objects are put back: object_bounds_cache.c) */
 	object_bounds_cache_invalidate,
+	object_node_matrices_invalidate,
 	/* port: (and the inputs their functions were computed from are not
 	theirs: objects.c's object_function_inputs) */
 	object_function_inputs_forget,
@@ -321,6 +324,7 @@ void game_state_initialize_for_new_map(
 
 	/* port: (the objects are put back: object_bounds_cache.c) */
 	object_bounds_cache_invalidate();
+	object_node_matrices_invalidate();
 	/* port: (and the inputs their functions were computed from are not
 	theirs: objects.c's object_function_inputs) */
 	object_function_inputs_forget();
@@ -423,14 +427,21 @@ void game_state_revert(
 	return;
 }
 
-void game_state_save_to_persistent_storage(
+/* port: report whether Save & Quit wrote the checkpoint */
+boolean game_state_save_to_persistent_storage(
 	void)
 {
 	if (player_spawn_count==1)
 	{
 		game_state_note_event("save and quit");
 		game_state_revert();
-		game_state_write_to_persistent_storage(
+#ifdef HALO_WEB
+		/* port: a failed revert resets the map. Never overwrite a profile
+		with the state the revert rejected. */
+		if (!game_state_globals.saved_game_valid)
+			return FALSE;
+#endif
+		return game_state_write_to_persistent_storage(
 			game_state_globals.base_address,
 			&game_state_globals.header->checksum,
 			sizeof(*game_state_globals.header),
@@ -438,7 +449,7 @@ void game_state_save_to_persistent_storage(
 			GAME_STATE_SIZE);
 	}
 
-	return;
+	return FALSE;
 }
 
 boolean game_state_test_persistent_storage(
@@ -880,7 +891,8 @@ static boolean game_state_image_lruv_cache_valid(
 	return game_state_image_data_valid(image, blocks_live, allocation->maximum_count, sizeof(struct lruv_cache_block));
 }
 
-boolean game_state_image_accept(
+/* port: the page can persist a checked copy without loading it into play. */
+static boolean game_state_image_valid(
 	void *image,
 	long size)
 {
@@ -917,6 +929,24 @@ boolean game_state_image_accept(
 		return FALSE;
 	/* port: validate console references before publishing any saved state. */
 	if (!hs_console_state_validate(image, game_state_globals.base_address, size))
+		return FALSE;
+	return TRUE;
+}
+
+#ifdef HALO_WEB
+/* port: reject a checkpoint from another map or player count too. */
+boolean game_state_web_checkpoint_valid(
+	struct game_state_header *image)
+{
+	return game_state_header_valid(image, FALSE) && game_state_image_valid(image, GAME_STATE_SIZE);
+}
+#endif
+
+boolean game_state_image_accept(
+	void *image,
+	long size)
+{
+	if (!game_state_image_valid(image, size))
 		return FALSE;
 	csmemcpy(game_state_globals.base_address, image, size);
 	hs_console_state_restore(); /* port: restore the syntax before threads run. */

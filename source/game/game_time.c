@@ -80,6 +80,10 @@ symbols in this file:
 #include "profile_sections.h" /* port: port/linux/include/profile_sections.h */
 #include "frame_costs.h" /* port: port/linux/include/frame_costs.h */
 #include "mcc_game_speed.h" /* port: port/linux/game/mcc_game_speed.c */
+#include "tick_catch_up.h" /* port: port/linux/game/tick_catch_up.c */
+
+/* port: port/linux/src/port_config.c's */
+int config_boolean(char const *name);
 /* port/linux/game/network_distributed.c's */
 void network_distributed_tick(void);
 
@@ -137,6 +141,7 @@ void game_time_initialize(
 	game_time_globals = (struct game_time_globals_struct *)game_state_malloc("game time globals", NULL, sizeof(*game_time_globals));
 	memset(game_time_globals, 0, sizeof(*game_time_globals));
 	game_time_distributed_target = NONE; /* port: no previous session's target */
+	tick_catch_up_reset();
 
 	return;
 }
@@ -148,6 +153,8 @@ void game_time_initialize_for_new_map(
 	memset(game_time_globals, 0, sizeof(*game_time_globals));
 	game_time_globals->initialized = TRUE;
 	game_time_distributed_target = NONE; /* port: no previous map's target */
+	/* port: (tick_catch_up.c; read here, so it counts from the next map) */
+	tick_catch_up_begin(config_boolean("network.smooth_catch_up") != 0);
 
 	return;
 }
@@ -156,6 +163,7 @@ void game_time_dispose_from_old_map(
 	void)
 {
 	game_time_distributed_target = NONE; /* port: discard the departing map's target */
+	tick_catch_up_reset();
 	if (game_time_globals)
 	{
 		game_time_globals->initialized = FALSE;
@@ -177,6 +185,7 @@ void game_time_end(
 	match_assert("c:\\halo\\SOURCE\\game\\game_time.c", 196, game_time_globals);
 	game_time_globals->active = FALSE;
 	game_time_distributed_target = NONE; /* port: discard the finished game's target */
+	tick_catch_up_reset();
 
 	return;
 }
@@ -190,6 +199,7 @@ void game_time_set_distributed(
 	game_time_globals->server_time = time;
 	game_time_globals->leftover_dt = 0.f;
 	game_time_distributed_target = NONE; /* port: a new clock invalidates its target */
+	tick_catch_up_reset();
 
 	return;
 }
@@ -370,6 +380,19 @@ boolean game_time_held(
 	return client && !network_game_client_server_has_started_game(client);
 }
 
+/* port: whether this machine hosts a network game that is not being played:
+its lobby, the wait for the machines that load, or after the game */
+static boolean game_time_host_not_playing(
+	void)
+{
+	struct network_game_server *server;
+
+	if (game_connection() != _game_connection_network_server)
+		return FALSE;
+	server = global_network_game_server_get();
+	return !server || !network_game_server_playing(server);
+}
+
 /* port: whether the main menu's scene is what ticks. It runs on this
 machine's clock and takes no player input: a tick waits for the players'
 input, an action for each, and the menus change who the local players are
@@ -507,7 +530,13 @@ void game_time_update(
 			match_assert("c:\\halo\\SOURCE\\game\\game_time.c", 306,
 				game_time_globals->leftover_dt>=0.f && game_time_globals->leftover_dt<100.f);
 
-			if (ticks_elapsed > 0)
+			/* port: a host's ticks run in its game only: while the others load,
+			and after the game, network_game_server_update_ticks runs none, and
+			those owed would all run once a game does (tick_catch_up.c) */
+			if (game_time_host_not_playing())
+				tick_catch_up_reset();
+			/* port: (or some owed from a stall: tick_catch_up.c) */
+			if (ticks_elapsed > 0 || tick_catch_up_owed() > 0)
 			{
 				long final_local_time;
 				long maximum_possible_server_time;
@@ -519,7 +548,9 @@ void game_time_update(
 					!game_time_menu_scene() && game_time_globals->local_time >= 0 &&
 					game_time_distributed_target > game_time_globals->local_time)
 				{
-					long ticks_behind = game_time_distributed_target - game_time_globals->local_time;
+					/* port: (the ticks owed will run: not behind by them) */
+					long ticks_behind = game_time_distributed_target - game_time_globals->local_time -
+						tick_catch_up_owed();
 					long extra_ticks = MIN(ticks_elapsed, ticks_behind - ticks_elapsed);
 					if (extra_ticks > 0)
 					{
@@ -528,6 +559,13 @@ void game_time_update(
 						frame_count(_frame_count_extra_ticks, extra_ticks)
 					}
 				}
+
+				/* port: network.smooth_catch_up: a network game's ticks after a
+				stall run over the next frames; off, all of them now */
+				ticks_elapsed = tick_catch_up_frame(ticks_elapsed,
+					(game_connection() == _game_connection_network_client ||
+						game_connection() == _game_connection_network_server) &&
+					!game_time_held() && !game_time_menu_scene() && !game_time_host_not_playing());
 
 				final_local_time = game_time_globals->local_time + ticks_elapsed;
 				switch (game_connection())

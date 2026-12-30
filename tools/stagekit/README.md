@@ -17,7 +17,7 @@ executable `HALO_GAME` names).
   map needs no correction.
 - `stage.c`: what every map has: the chamber (a floor in a box 1000 by 1000 by 100), the globals and interface, the
   players' biped, no scripts, a player start unless the scenario places its own.
-- `props.c`: what scenarios place (an obstacle, an elevator, the players' starts), each a function, any number of
+- `props.c`: what scenarios place (an obstacle, an elevator, equipment, scenery the cues move, the players' starts), each a function, any number of
   each.
 - `collision.c`: a box's collision, hollow (the chamber) or solid (a prop).
 

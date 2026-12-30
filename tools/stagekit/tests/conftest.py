@@ -3,6 +3,7 @@ every test that asks for it. A scenario's test module (test_<name>.py) says how 
 arguments."""
 
 import concurrent.futures
+import functools
 import importlib
 import os
 import shutil
@@ -78,4 +79,12 @@ def sessions(stagekit, tmp_path_factory, setting, play, copies=1):
 def play(stagekit, tmp_path_factory):
     """play(scenario, copy=0): its Session on one machine, played twice (copy 1: the same, tick for tick)"""
     return sessions(stagekit, tmp_path_factory, "PLAY", runner.play, copies=2)
+
+
+@pytest.fixture(scope="session")
+def play_computing_all(stagekit, tmp_path_factory):
+    """play_computing_all(scenario): the same Session, the game computing every object's node matrices each tick and
+    checking the ones it would have kept (port/linux/game/object_node_matrices.c)"""
+    return sessions(stagekit, tmp_path_factory, "PLAY",
+                    functools.partial(runner.play, HALO_NODE_MATRICES_CHECK="1"))
 

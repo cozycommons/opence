@@ -10,8 +10,9 @@
 Builds are portable (any x86-64 processor), so they run on other
 computers. Debug builds skip link-time and profile-guided optimisation,
 which only make the build slower; release builds use both, as a local
-release build does (profile-guided optimisation needs clang 22 or later,
-and is skipped with an older one). A profile build is a debug build with
+release build does. Profile-guided optimisation needs clang 22 or later: a
+release build without it stops, unless it is asked for (--pgo=off, as the
+workflow does where the runner's clang is older). A profile build is a debug build with
 configure.py --profile, so that the profiling build is built too. CI_COMPILER_LAUNCHER (ccache, say) is
 passed on as --compiler-launcher. A build of the main branch gets the run's
 number (HALO_BUILD_NUMBER) for the update check and download tag. The
@@ -87,12 +88,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("platform", choices=sorted(OUTPUTS))
     parser.add_argument("config", choices=["debug", "release", "profile"])
+    parser.add_argument("--pgo", choices=["use", "off"], default="use",
+                        help="off: a release build without profile-guided optimisation")
     args = parser.parse_args()
 
     android = "on" if args.platform == "android" else "off"
     configure = [sys.executable, "configure.py", "--portable", f"--android={android}"]
     if args.config == "release":
-        configure.append("--release")
+        configure += ["--release", f"--pgo={args.pgo}"]
     else:
         configure += ["--lto=off", "--pgo=off"]
     if args.config == "profile":

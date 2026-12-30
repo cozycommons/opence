@@ -71,7 +71,8 @@ parser.add_argument(
     help="profile-guided optimisation: use (the default) optimises with the profiles in pgo/, "
     "train (or plain --pgo) first records this platform's profile if it is missing, by letting an instrumented "
     "build play every campaign level (needs the game data in assets/ and a display; Linux and Windows), off does "
-    "without",
+    "without. The profiles need clang 22 or later: without a usable one a debug build goes without, and a --release "
+    "build stops",
 )
 parser.add_argument(
     "--pgo-profile",

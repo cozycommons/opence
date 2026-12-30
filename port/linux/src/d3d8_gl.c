@@ -1675,6 +1675,8 @@ struct gl_device
 	unsigned long immediate_capacity;
 
 	GLuint vertex_array;
+	void *index_scratch;
+	unsigned long index_scratch_size;
 	GLuint stream_buffer;
 #ifdef HALO_GLES
 	GLuint stream_buffers[STREAM_BUFFER_RING];
@@ -1683,7 +1685,7 @@ struct gl_device
 #endif
 	unsigned long stream_offset;
 	GLuint index_buffer;
-#ifndef HALO_GLES
+#if !defined(HALO_GLES) || defined(HALO_WEB)
 	GLuint sequential_quad_buffer;
 #endif
 	unsigned long index_offset;
@@ -3416,7 +3418,7 @@ static void visibility_results_initialize(void);
 static BOOL visibility_readback_gl_ok(const char *phase);
 #endif
 
-#ifndef HALO_GLES
+#if !defined(HALO_GLES) || defined(HALO_WEB)
 static GLuint create_sequential_quad_buffer(void);
 #endif
 
@@ -3523,6 +3525,9 @@ static void gl_initialize(void)
 		}
 		device.stream_buffer = device.stream_buffers[0];
 		device.index_buffer = device.index_buffers[0];
+#ifdef HALO_WEB
+		device.sequential_quad_buffer = create_sequential_quad_buffer();
+#endif
 	}
 #endif
 #ifndef HALO_GLES
@@ -3990,6 +3995,9 @@ long halo_screen_commit(void)
 
 ULONG WINAPI D3DDevice_Release(void)
 {
+	free(device.index_scratch);
+	device.index_scratch = NULL;
+	device.index_scratch_size = 0;
 	return 1;
 }
 
@@ -5182,7 +5190,7 @@ static struct program_entry *program_get(GLuint vertex_shader, GLuint fragment_s
 	if (!pending && !material_preparing && shader_prepare_needs_pair(shader_hash(vertex_shader), shader_hash(fragment_shader)))
 		shader_prepare_record(shader_start_compile(vertex_shader), shader_start_compile(fragment_shader), shader_hash(vertex_shader), shader_hash(fragment_shader));
 #endif
-	if (last && last_vertex_shader == vertex_shader && last_fragment_shader == fragment_shader)
+	if (last && last->program && last_vertex_shader == vertex_shader && last_fragment_shader == fragment_shader)
 	{
 		program_map_drawn(last);
 		return last;
@@ -5297,7 +5305,7 @@ static struct program_entry *program_get(GLuint vertex_shader, GLuint fragment_s
 				glLinkProgram(prog);
 				entry->program = prog;
 				web_queue_prepared_program(entry, prog, plasma_model, modern_shadow);
-				return entry;
+				return entry->program ? entry : NULL;
 			}
 			entry->linking = glCreateProgram();
 			web_link_began = began;
@@ -5429,14 +5437,35 @@ struct web_prepared_program
 static struct web_prepared_program *web_prepared;
 static unsigned web_prepared_count, web_prepared_capacity;
 
+static unsigned web_collect_program(struct program_entry *entry, GLuint program, BOOL plasma_model, BOOL modern_shadow)
+{
+	GLint status = 0;
+
+	glGetProgramiv(program, GL_LINK_STATUS, &status);
+	if (!status)
+	{
+		glDeleteProgram(program);
+		entry->program = 0;
+		return 0;
+	}
+	entry->program = program;
+	program_initialize(entry, plasma_model, modern_shadow);
+	return 1;
+}
+
 static void web_queue_prepared_program(struct program_entry *entry, GLuint program, BOOL plasma_model, BOOL modern_shadow)
 {
 	struct web_prepared_program *next;
 	if (web_prepared_count == web_prepared_capacity)
 	{
 		unsigned capacity = web_prepared_capacity ? web_prepared_capacity * 2 : 64;
-		next = realloc(web_prepared, capacity * sizeof(*next));
-		if (!next) return;
+		next = capacity && capacity <= ~0UL / sizeof(*next) ? realloc(web_prepared, capacity * sizeof(*next)) : NULL;
+		if (!next)
+		{
+			/* The entry is cached already. Finish it here if it cannot wait in the batch. */
+			web_collect_program(entry, program, plasma_model, modern_shadow);
+			return;
+		}
 		web_prepared = next;
 		web_prepared_capacity = capacity;
 	}
@@ -5449,35 +5478,43 @@ static void web_queue_prepared_program(struct program_entry *entry, GLuint progr
 
 static void web_finish_prepared_programs(void)
 {
-	unsigned i, linked = 0;
+	unsigned pending = web_prepared_count, linked = 0, waits = 0;
 	int parallel;
-	if (!web_prepared_count) return;
+	Uint64 start;
+
+	if (!pending) return;
 	parallel = emscripten_webgl_enable_extension(
 		emscripten_webgl_get_current_context(), "KHR_parallel_shader_compile") ? 1 : 0;
-	for (i = 0; i < web_prepared_count; i++)
+	start = SDL_GetTicks();
+	while (pending)
 	{
-		struct web_prepared_program *item = &web_prepared[i];
-		GLint status = 0;
-		if (parallel)
+		unsigned i, waiting = 0;
+		/* Collect every ready link before yielding the worker. As in
+		web_link_finish, fall back to link status if completion never arrives. */
+		int poll = parallel && waits < WEB_LINK_SKIP_MILLISECONDS &&
+			SDL_GetTicks() - start < WEB_LINK_SKIP_MILLISECONDS;
+
+		for (i = 0; i < pending; i++)
 		{
-			GLint ready = 0;
-			while (!ready)
+			struct web_prepared_program *item = &web_prepared[i];
+
+			if (poll)
 			{
+				GLint ready = 0;
 				glGetProgramiv(item->program, 0x91B1 /* GL_COMPLETION_STATUS_KHR */, &ready);
-				if (!ready) SDL_Delay(1);
+				if (!ready)
+				{
+					web_prepared[waiting++] = *item;
+					continue;
+				}
 			}
+			linked += web_collect_program(item->entry, item->program, item->plasma_model, item->modern_shadow);
 		}
-		glGetProgramiv(item->program, GL_LINK_STATUS, &status);
-		if (status)
+		pending = waiting;
+		if (pending)
 		{
-			item->entry->program = item->program;
-			program_initialize(item->entry, item->plasma_model, item->modern_shadow);
-			linked++;
-		}
-		else
-		{
-			glDeleteProgram(item->program);
-			item->entry->program = 0;
+			SDL_Delay(1);
+			waits++;
 		}
 	}
 	platform_log("web shader prewarm: linked %u/%u material programs (parallel=%d)",
@@ -6178,6 +6215,7 @@ static GLuint feedback_copy(struct xgpu_render_target *target)
 	}
 	if (copied_texture != target->texture || copied_written != target->written)
 	{
+		frame_count(_frame_count_feedback_copies, 1)
 		copy_level_by_blit(target->texture, copy, 0, copy_width, copy_height);
 		copied_texture = target->texture;
 		copied_written = target->written;
@@ -8433,9 +8471,15 @@ structure's), so each such set of places has a vertex array of its own,
 made the first time, and the draw binds it: one call. Other draws use the
 device's own vertex array, pointed as before. A vertex array holds the
 element array buffer's binding too, kept here for each. Past
-VERTEX_ARRAY_CACHE_MAXIMUM, they are all deleted and made again. */
+VERTEX_ARRAY_CACHE_MAXIMUM, the ones no draw has used for a few frames are
+deleted (vertex_array_cache_trim); with more than half of that, a few of
+them each frame (vertex_array_cache_sweep). */
 #define VERTEX_ARRAY_CACHE_SLOTS 8192
 #define VERTEX_ARRAY_CACHE_MAXIMUM 4096
+/* a vertex array drawn from no more than this many frames ago stays */
+#define VERTEX_ARRAY_CACHE_RECENT_FRAMES 2
+/* the slots vertex_array_cache_sweep looks through each frame */
+#define VERTEX_ARRAY_CACHE_SWEEP_SLOTS 512
 
 struct vertex_array_cache_entry
 {
@@ -8448,6 +8492,9 @@ struct vertex_array_cache_entry
 	/* its element array buffer binding, when known: kept in the epoch */
 	GLuint element_array_buffer;
 	unsigned long element_epoch;
+	/* where its search begins in the slots, and device.frame at its latest draw */
+	unsigned long hash;
+	unsigned long drawn_frame;
 };
 
 static struct
@@ -8497,23 +8544,108 @@ static void vertex_array_cache_bind(struct vertex_array_cache_entry *entry)
 		entry->element_epoch == vertex_array_cache.element_epoch ? entry->element_array_buffer : (GLuint)-1;
 }
 
-static void vertex_array_cache_clear(void)
+/* Makes room. The structure's visible triangles begin at another vertex as
+the camera moves, a vertex array for each place, so the cache fills while the
+same few hundred are drawn from every frame: deleted with the rest, those were
+all made again in the next frame, some thousands of calls into the browser at
+once. They stay, in the slots their searches find them in; when more than half
+are in use there is no room to be made that way, and all go, as before. */
+static void vertex_array_cache_trim(void)
 {
-	unsigned long slot;
+	static struct vertex_array_cache_entry *recent[VERTEX_ARRAY_CACHE_MAXIMUM];
+	unsigned long slot, index, count = 0;
 
 	vertex_array_cache_bind(NULL);
 	for (slot = 0; slot < VERTEX_ARRAY_CACHE_SLOTS; slot++)
 	{
 		struct vertex_array_cache_entry *entry = vertex_array_cache.slots[slot];
 
-		if (entry)
+		if (!entry)
+			continue;
+		vertex_array_cache.slots[slot] = NULL;
+		if (device.frame - entry->drawn_frame <= VERTEX_ARRAY_CACHE_RECENT_FRAMES && count < VERTEX_ARRAY_CACHE_MAXIMUM)
+		{
+			recent[count++] = entry;
+		}
+		else
 		{
 			glDeleteVertexArrays(1, &entry->vertex_array);
 			free(entry);
-			vertex_array_cache.slots[slot] = NULL;
 		}
 	}
-	vertex_array_cache.count = 0;
+	if (count > VERTEX_ARRAY_CACHE_MAXIMUM / 2)
+	{
+		for (index = 0; index < count; index++)
+		{
+			glDeleteVertexArrays(1, &recent[index]->vertex_array);
+			free(recent[index]);
+		}
+		count = 0;
+	}
+	for (index = 0; index < count; index++)
+	{
+		for (slot = recent[index]->hash % VERTEX_ARRAY_CACHE_SLOTS; vertex_array_cache.slots[slot];
+			slot = (slot + 1) % VERTEX_ARRAY_CACHE_SLOTS)
+		{
+		}
+		vertex_array_cache.slots[slot] = recent[index];
+	}
+	vertex_array_cache.count = count;
+}
+
+/* deletes the slot's vertex array. The entries after it, up to the next
+empty slot, are where they are because every slot from their own to there was
+taken: one whose search passes the emptied slot moves into it, to be found
+still, and so on from the slot that one leaves. */
+static void vertex_array_cache_remove(unsigned long slot)
+{
+	struct vertex_array_cache_entry *entry = vertex_array_cache.slots[slot];
+	unsigned long empty = slot, next;
+
+	if (vertex_array_cache.bound == entry)
+		vertex_array_cache_bind(NULL);
+	glDeleteVertexArrays(1, &entry->vertex_array);
+	free(entry);
+	vertex_array_cache.count--;
+	for (next = (slot + 1) % VERTEX_ARRAY_CACHE_SLOTS; vertex_array_cache.slots[next];
+		next = (next + 1) % VERTEX_ARRAY_CACHE_SLOTS)
+	{
+		unsigned long own = vertex_array_cache.slots[next]->hash % VERTEX_ARRAY_CACHE_SLOTS;
+
+		/* (the empty slot is no further back than its own) */
+		if ((next - own) % VERTEX_ARRAY_CACHE_SLOTS >= (next - empty) % VERTEX_ARRAY_CACHE_SLOTS)
+		{
+			vertex_array_cache.slots[empty] = vertex_array_cache.slots[next];
+			empty = next;
+		}
+	}
+	vertex_array_cache.slots[empty] = NULL;
+}
+
+/* Once a frame (D3DDevice_Swap). While the camera moves, the vertex arrays
+no draw uses any more pile up at a hundred or so a frame until there is no
+room, and then went in one frame, some thousands of calls into the browser
+every few seconds. With more than half the room taken, the ones in a part of
+the slots go each frame instead, the next part in the next frame; making room
+all at once is left for when they are made faster than that. */
+static void vertex_array_cache_sweep(void)
+{
+	static unsigned long next;
+	unsigned long remaining;
+
+	if (vertex_array_cache.count <= VERTEX_ARRAY_CACHE_MAXIMUM / 2)
+		return;
+	for (remaining = VERTEX_ARRAY_CACHE_SWEEP_SLOTS; remaining; remaining--)
+	{
+		unsigned long slot = next % VERTEX_ARRAY_CACHE_SLOTS;
+		const struct vertex_array_cache_entry *entry = vertex_array_cache.slots[slot];
+
+		/* (a slot emptied is looked at again: another entry may have moved into it) */
+		if (entry && device.frame - entry->drawn_frame > VERTEX_ARRAY_CACHE_RECENT_FRAMES)
+			vertex_array_cache_remove(slot);
+		else
+			next++;
+	}
 }
 
 /* binds the vertex array of the declaration reading its streams (streams,
@@ -8562,7 +8694,7 @@ static BOOL vertex_array_cache_use(const struct vertex_shader_object *declaratio
 	{
 		if (vertex_array_cache.count >= VERTEX_ARRAY_CACHE_MAXIMUM)
 		{
-			vertex_array_cache_clear();
+			vertex_array_cache_trim();
 			return vertex_array_cache_use(declaration, streams, buffers, offsets);
 		}
 		entry = calloc(1, sizeof(*entry));
@@ -8570,6 +8702,8 @@ static BOOL vertex_array_cache_use(const struct vertex_shader_object *declaratio
 			return FALSE;
 		entry->declaration = declaration;
 		entry->streams = streams;
+		entry->hash = hash;
+		entry->drawn_frame = device.frame;
 		for (stream = 0; stream < 16; stream++)
 		{
 			if (streams & (1UL << stream))
@@ -8611,12 +8745,19 @@ static BOOL vertex_array_cache_use(const struct vertex_shader_object *declaratio
 		}
 		return TRUE;
 	}
+	entry->drawn_frame = device.frame;
 	vertex_array_cache_bind(entry);
 	return TRUE;
 }
 #endif
 
-static void setup_streams(unsigned long first, unsigned long count)
+/* setup_streams, and when every stream comes from the mirror the attributes
+may start back vertices before first: an indexed draw's indices then need not
+be rebased by their smallest, and the draw has the same vertex array whatever
+its smallest index is (D3DDevice_DrawIndexedVertices). The vertices before
+first are only pointed at, never read: no index is below the smallest.
+Returns back if the attributes start there, else 0: they start at first. */
+static unsigned long setup_streams_from(unsigned long first, unsigned long count, unsigned long back)
 {
 	struct vertex_shader_object *declaration = device.vertex_shader;
 	GLuint stream_buffers[16];
@@ -8673,6 +8814,25 @@ static void setup_streams(unsigned long first, unsigned long count)
 			if (placed[index])
 				streams |= 1UL << index;
 		}
+		/* (not back: a stream is not the mirror's, or its vertices before
+		first are not in the same buffer of the mirror, or it has no stride:
+		its attributes do not start further on for a later first, so they
+		are not further back for an earlier one either) */
+		if (total || !streams)
+			back = 0;
+		for (index = 0; index < 16 && back; index++)
+		{
+			if (placed[index] && (!device.streams[index].stride ||
+				stream_offsets[index] < back * device.streams[index].stride))
+			{
+				back = 0;
+			}
+		}
+		for (index = 0; index < 16 && back; index++)
+		{
+			if (placed[index])
+				stream_offsets[index] -= back * device.streams[index].stride;
+		}
 		if (!total && streams && vertex_array_cache_use(declaration, streams, stream_buffers, stream_offsets))
 		{
 			for (index = 0; index < declaration->element_count; index++)
@@ -8687,10 +8847,12 @@ static void setup_streams(unsigned long first, unsigned long count)
 				if (!enabled[index])
 					state_attribute_constant(index, declaration->packed_mask & (1UL << index) ? NULL : device.attributes[index]);
 			}
-			return;
+			return back;
 		}
 		vertex_array_cache_bind(NULL);
 	}
+#else
+	back = 0;
 #endif
 	stream_reserve(total);
 	for (index = 0; index < declaration->element_count; index++)
@@ -8764,6 +8926,12 @@ static void setup_streams(unsigned long first, unsigned long count)
 		if (!enabled[index])
 			state_attribute_value(index, declaration->packed_mask & (1UL << index) ? NULL : device.attributes[index]);
 	}
+	return back;
+}
+
+static void setup_streams(unsigned long first, unsigned long count)
+{
+	setup_streams_from(first, count, 0);
 }
 
 static GLenum primitive_mode(D3DPRIMITIVETYPE type)
@@ -8782,11 +8950,41 @@ static GLenum primitive_mode(D3DPRIMITIVETYPE type)
 	}
 }
 
+/* The upload copies its input before the next draw or cache write. Leave
+room for index_upload's rounding and keep the old allocation on failure. */
+static void *index_scratch(unsigned long count, unsigned long width)
+{
+	unsigned long size;
+
+	/* The rounded upload must fit a signed 32-bit GLsizeiptr. */
+	if (count > (0x7fffffffUL - 15) / width)
+		return NULL;
+	size = count * width + (width == sizeof(WORD) ? 2 : 0);
+	if (size > device.index_scratch_size)
+	{
+		unsigned long capacity = device.index_scratch_size;
+		void *grown;
+
+		if (!capacity)
+			capacity = 4096;
+		while (capacity < size && capacity <= 0x7fffffffUL / 2)
+			capacity *= 2;
+		if (capacity < size)
+			capacity = size;
+		grown = realloc(device.index_scratch, capacity);
+		if (!grown)
+			return NULL;
+		device.index_scratch = grown;
+		device.index_scratch_size = capacity;
+	}
+	return device.index_scratch;
+}
+
 /* quads become two triangles each */
 static WORD *quad_indices(const WORD *indices, unsigned long count, unsigned long *out_count)
 {
 	unsigned long quads = count / 4;
-	WORD *result = malloc(quads * 6 * sizeof(WORD) + 2);
+	WORD *result = quads <= ~0UL / 6 ? index_scratch(quads * 6, sizeof(WORD)) : NULL;
 	unsigned long quad;
 
 	/* (out of memory: none, and the draw is dropped) */
@@ -8811,17 +9009,32 @@ static WORD *quad_indices(const WORD *indices, unsigned long count, unsigned lon
 	return result;
 }
 
-#ifndef HALO_GLES
+#if !defined(HALO_GLES) || defined(HALO_WEB)
 /* Every unindexed quad uses the same two triangles. A 16-bit index can
    address 65,536 vertices, so one device-lifetime buffer covers them all. */
+#ifdef HALO_WEB
+/* (WebGL 2 always takes index 65535 for a primitive restart: the buffer stops
+a quad short of it, and a draw that long uses 32-bit indices. Written
+once, it is never a buffer a queued draw reads while it changes: web_chunk_get) */
+#define SEQUENTIAL_QUAD_VERTICES 65532u
+#else
 #define SEQUENTIAL_QUAD_VERTICES 65536u
+#endif
 
 static GLuint create_sequential_quad_buffer(void)
 {
 	unsigned long count;
 	WORD *indices = quad_indices(NULL, SEQUENTIAL_QUAD_VERTICES, &count);
 	GLuint buffer = 0;
+	/* (the size the driver gave it is asked only of desktop GL, and is none
+	until the driver answers: a glBufferData that failed must not pass for a
+	whole buffer when the question fails too. A browser would wait for its GPU
+	process to answer, and reports no short buffer) */
+#ifdef HALO_GLES
+	GLint bytes = (GLint)(count * sizeof(WORD));
+#else
 	GLint bytes = 0;
+#endif
 
 	if (!indices)
 		return 0;
@@ -8830,7 +9043,9 @@ static GLuint create_sequential_quad_buffer(void)
 	{
 		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffer);
 		glBufferData(GL_ELEMENT_ARRAY_BUFFER, count * sizeof(WORD), indices, GL_STATIC_DRAW);
+#ifndef HALO_GLES
 		glGetBufferParameteriv(GL_ELEMENT_ARRAY_BUFFER, GL_BUFFER_SIZE, &bytes);
+#endif
 		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, device.index_buffer);
 		if (bytes != (GLint)(count * sizeof(WORD)))
 		{
@@ -8838,21 +9053,51 @@ static GLuint create_sequential_quad_buffer(void)
 			buffer = 0;
 		}
 	}
-	free(indices);
 	return buffer;
 }
 #endif
+
+/* A quad past the 16-bit range, or at WebGL's restart index. Make
+the indices wide from the start so the next quad does not wrap to 0. */
+static void draw_wide_quads(unsigned long first, unsigned long vertices, const WORD *source)
+{
+	unsigned long count, index;
+	GLuint *indices;
+
+	if (vertices / 4 > (~0UL - 15) / (6 * sizeof(GLuint)))
+		return;
+	count = vertices / 4 * 6;
+	indices = index_scratch(count, sizeof(GLuint));
+	if (!indices)
+		return;
+	for (index = 0; index < count; index += 6, first += 4)
+	{
+		indices[index] = indices[index + 3] = source ? source[first] : (GLuint)first;
+		indices[index + 1] = source ? source[first + 1] : (GLuint)(first + 1);
+		indices[index + 2] = indices[index + 4] = source ? source[first + 2] : (GLuint)(first + 2);
+		indices[index + 5] = source ? source[first + 3] : (GLuint)(first + 3);
+	}
+	glDrawElements(GL_TRIANGLES, (GLsizei)count, GL_UNSIGNED_INT,
+		(const void *)index_upload(indices, count * sizeof(GLuint)));
+}
 
 static void draw_sequential_quads(unsigned long vertices)
 {
 	unsigned long count;
 	WORD *indices;
 
-#ifndef HALO_GLES
+#if !defined(HALO_GLES) || defined(HALO_WEB)
 	if (device.sequential_quad_buffer && vertices <= SEQUENTIAL_QUAD_VERTICES)
 	{
 		state_element_array_buffer(device.sequential_quad_buffer);
 		glDrawElements(GL_TRIANGLES, (GLsizei)(vertices / 4 * 6), GL_UNSIGNED_SHORT, NULL);
+		return;
+	}
+#endif
+#ifdef HALO_WEB
+	if (vertices >= 65536)
+	{
+		draw_wide_quads(0, vertices, NULL);
 		return;
 	}
 #endif
@@ -8861,7 +9106,6 @@ static void draw_sequential_quads(unsigned long vertices)
 	{
 		glDrawElements(GL_TRIANGLES, (GLsizei)count, GL_UNSIGNED_SHORT,
 			(const void *)index_upload(indices, count * sizeof(WORD)));
-		free(indices);
 	}
 }
 
@@ -8879,19 +9123,50 @@ void WINAPI D3DDevice_SetIndices(D3DIndexBuffer *index_data, UINT base_vertex_in
 	D3D__IndexData = index_data ? (WORD *)index_data->Data : NULL;
 }
 
+#ifdef HALO_WEB
+static BOOL index_arrays_as_they_are(void);
+#endif
+
 void WINAPI D3DDevice_DrawVertices(D3DPRIMITIVETYPE primitive_type, UINT start_vertex, UINT vertex_count)
 {
+	unsigned long back = 0;
+
 	if (!vertex_count || !prepare_draw(FALSE))
 		return;
 	trace_draw("draw", primitive_type, vertex_count, NULL);
-	setup_streams(start_vertex, vertex_count);
-	if (primitive_type == D3DPT_QUADLIST)
+#ifdef HALO_WEB
+	/* A draw's attributes start at its first vertex, so the draws of one
+	buffer from different first vertices (a cell of detail objects each, a part
+	of the dynamic vertices each) have a vertex array each
+	(vertex_array_cache). With debug.gpu_stable_vertex_arrays the attributes
+	start at the buffer's vertex 0 and the draw says where its first is, when
+	every stream is the mirror's: one vertex array for them all. Quads are
+	drawn with the indices written once (create_sequential_quad_buffer), which
+	have a quad for every four vertices from 0 on: from the first vertex's own
+	quad there, if it is one of them and the draw ends within them. */
+	if (start_vertex && index_arrays_as_they_are() && (primitive_type != D3DPT_QUADLIST ||
+		(device.sequential_quad_buffer && start_vertex % 4 == 0 &&
+		start_vertex <= SEQUENTIAL_QUAD_VERTICES && vertex_count <= SEQUENTIAL_QUAD_VERTICES - start_vertex)))
 	{
-		draw_sequential_quads(vertex_count);
+		back = start_vertex;
 	}
+#endif
+	back = setup_streams_from(start_vertex, vertex_count, back);
+	if (primitive_type != D3DPT_QUADLIST)
+	{
+		glDrawArrays(primitive_mode(primitive_type), (GLint)back, (GLsizei)vertex_count);
+	}
+#ifdef HALO_WEB
+	else if (back)
+	{
+		state_element_array_buffer(device.sequential_quad_buffer);
+		glDrawElements(GL_TRIANGLES, (GLsizei)(vertex_count / 4 * 6), GL_UNSIGNED_SHORT,
+			(const void *)(back / 4 * 6 * sizeof(WORD)));
+	}
+#endif
 	else
 	{
-		glDrawArrays(primitive_mode(primitive_type), 0, (GLsizei)vertex_count);
+		draw_sequential_quads(vertex_count);
 	}
 	gl_check_errors("draw");
 }
@@ -8900,11 +9175,19 @@ void WINAPI D3DDevice_DrawVertices(D3DPRIMITIVETYPE primitive_type, UINT start_v
 /* WebGL has no base vertex, so the indices of a draw are rebased (less their
 smallest) and uploaded with it, a call into the browser each and a check of
 their range by it; and the game's index buffers are ordinary memory, which
-the mirror does not hold. An index array drawn twice the same is kept
-instead, rebased, in a buffer of its own: a draw of it compares its indices
-with a copy and draws from the buffer. Arrays that change (the structure's
-visible triangles, made each frame) are never the same twice, and are
-uploaded as before. When the buffer is full, everything kept is forgotten.
+the mirror does not hold. An index array a later frame draws the same is
+kept instead, rebased, in a buffer of its own: a draw of it compares its
+indices with a copy and draws from the buffer. Arrays that change (the
+structure's visible triangles, made each frame) are uploaded as before. When
+the buffer is full, everything kept is forgotten.
+
+The same twice within a frame keeps nothing: each pass of a frame draws the
+structure's triangles again, and kept for that they were written into the
+buffers a frame later, when the game had made others, in room taken anew
+each frame until the buffer was full. Every model's array was then forgotten
+with them, and uploaded draw by draw until kept anew. An array that changes
+after it was kept must stay the same twice as many frames each time, 64 at
+most, before it is kept again.
 
 WebGL on Metal waits for the GPU before it writes a buffer that a queued
 draw reads (web_chunk_get), and the kept arrays are drawn from every frame:
@@ -8914,6 +9197,12 @@ frame of the ring, drawn from only in that frame, and an array kept is
 written into a frame's buffer as the frame begins, when the GPU is done with
 it (STREAM_BUFFER_RING frames on, as for the chunks). Until its frame's
 buffer has it, a draw of it uploads its indices as before.
+
+An array not kept is uploaded once a frame all the same: each pass of the
+frame draws the structure's arrays again, and the first draw's upload is in
+a buffer of its own that nothing writes before the ring comes round to it
+(web_chunk_get), so the frame's later draws of the same indices read it
+there (index_cache_uploaded).
 
 The kept arrays are in pages, a buffer each: a draw from a buffer written
 since its last draw has ANGLE read all of the buffer (web_chunk_get), which
@@ -8925,6 +9214,7 @@ An array too large for a page is not kept. */
 #define INDEX_CACHE_SLOTS 8192
 #define INDEX_CACHE_PROBES 4
 #define INDEX_CACHE_ALL_FRAMES ((1u << STREAM_BUFFER_RING) - 1)
+#define INDEX_CACHE_CHANGES_MAXIMUM 6
 
 struct index_cache_entry
 {
@@ -8940,6 +9230,19 @@ struct index_cache_entry
 	unsigned long kept;
 	/* the frames of the ring whose buffers have it, a bit each */
 	unsigned char written;
+	/* how often it has changed after it was kept (INDEX_CACHE_CHANGES_MAXIMUM
+	at most), and device.frame when the copy was made and when it was last
+	drawn */
+	unsigned char changes;
+	unsigned long copied_frame;
+	unsigned long drawn_frame;
+	/* the buffer a draw of the frame uploaded_frame uploaded the copy's
+	indices to, rebased or as they are, and their offset in it
+	(index_cache_uploaded); no buffer: none has since the copy was made */
+	GLuint uploaded_buffer;
+	unsigned long uploaded_offset;
+	unsigned long uploaded_frame;
+	BOOL uploaded_as_is;
 };
 
 static struct
@@ -8970,7 +9273,7 @@ static BOOL index_cache_write(const struct index_cache_entry *entry, unsigned lo
 		state_element_array_buffer(*buffer);
 		glBufferData(GL_ELEMENT_ARRAY_BUFFER, INDEX_CACHE_PAGE_SIZE, NULL, GL_STATIC_DRAW);
 	}
-	rebased = malloc(entry->count * sizeof(WORD) + 2);
+	rebased = index_scratch(entry->count, sizeof(WORD));
 	if (!rebased)
 		return FALSE;
 	for (index = 0; index < entry->count; index++)
@@ -8978,7 +9281,6 @@ static BOOL index_cache_write(const struct index_cache_entry *entry, unsigned lo
 	state_element_array_buffer(*buffer);
 	host_gl_buffer_write(GL_ELEMENT_ARRAY_BUFFER, (unsigned int)(entry->offset % INDEX_CACHE_PAGE_SIZE),
 		(unsigned int)(entry->count * sizeof(WORD)), rebased);
-	free(rebased);
 	return TRUE;
 }
 
@@ -9007,16 +9309,75 @@ static void index_cache_begin_frame(void)
 	index_cache.pending_count = remaining;
 }
 
-/* this frame's buffer with the rebased indices kept for the array, their
-offset in it and their extent; FALSE if it is not kept (yet) or not yet in this
-frame's buffer */
+/* whether a new array should take candidate's place rather than other's: an
+empty one's first, then that of the array drawn longest ago, and of two drawn
+in the same frame the one not kept. (By what was kept alone, two arrays that
+began at the same slot took it from each other at every draw, the empty slot
+beside it never used, and neither was ever kept.) */
+static BOOL index_cache_replace_first(const struct index_cache_entry *candidate, const struct index_cache_entry *other)
+{
+	if (!candidate->address || !other->address)
+		return !candidate->address && other->address;
+	if (candidate->drawn_frame != other->drawn_frame)
+		return device.frame - candidate->drawn_frame > device.frame - other->drawn_frame;
+	return candidate->kept != index_cache.epoch && other->kept == index_cache.epoch;
+}
+
+/* debug.gpu_stable_vertex_arrays, read again when a setting changes */
+static BOOL index_arrays_as_they_are(void)
+{
+	static BOOL read, enabled;
+	static unsigned long read_at;
+
+	if (!read || read_at != config_changes())
+	{
+		read = TRUE;
+		read_at = config_changes();
+		enabled = config_boolean("debug.gpu_stable_vertex_arrays") != 0;
+	}
+	return enabled;
+}
+
+/* the draw uploaded the entry's indices to the buffer at offset: rebased, or
+as they are. (Not the frame's own buffer, which web_chunk_get gives when there
+is no memory for another: the next draw writes that one from its start again.) */
+static void index_cache_uploaded(struct index_cache_entry *entry, GLuint buffer, unsigned long offset, BOOL as_is)
+{
+	if (buffer == device.index_buffers[device.buffer_ring])
+		return;
+	entry->uploaded_buffer = buffer;
+	entry->uploaded_offset = offset;
+	entry->uploaded_frame = device.frame;
+	entry->uploaded_as_is = as_is;
+}
+
+/* where a draw earlier in this frame uploaded the entry's indices, if one
+did, and whether as they are */
+static BOOL index_cache_uploaded_get(const struct index_cache_entry *entry, GLuint *buffer, unsigned long *offset,
+	BOOL *as_is)
+{
+	if (!entry->uploaded_buffer || entry->uploaded_frame != device.frame)
+		return FALSE;
+	*buffer = entry->uploaded_buffer;
+	*offset = entry->uploaded_offset;
+	*as_is = entry->uploaded_as_is;
+	return TRUE;
+}
+
+/* a buffer with the array's indices, their offset in it and their extent:
+this frame's buffer of the kept arrays, where they are rebased, or the one an
+earlier draw of this frame uploaded them to, rebased or as they are (as_is).
+FALSE if there is none: the draw uploads them, and tells index_cache_uploaded
+so with the entry given, if one is (the extent is then known too) */
 static BOOL index_cache_get(const WORD *indices, unsigned long count, unsigned long *minimum, unsigned long *maximum,
-	GLuint *buffer, unsigned long *offset)
+	GLuint *buffer, unsigned long *offset, struct index_cache_entry **remembered, BOOL *as_is)
 {
 	unsigned long slot = (((unsigned long)indices >> 1) ^ (count * 2654435761UL)) % INDEX_CACHE_SLOTS;
 	unsigned long probe, size = count * sizeof(WORD);
 	struct index_cache_entry *entry = NULL, *oldest = NULL;
 
+	*remembered = NULL;
+	*as_is = FALSE;
 	index_cache_begin_frame();
 	if (size > INDEX_CACHE_PAGE_SIZE)
 		return FALSE;
@@ -9029,23 +9390,32 @@ static BOOL index_cache_get(const WORD *indices, unsigned long count, unsigned l
 			entry = candidate;
 			break;
 		}
-		if (!oldest || candidate->kept < oldest->kept)
+		if (!oldest || index_cache_replace_first(candidate, oldest))
 			oldest = candidate;
 	}
+	if (entry)
+		entry->drawn_frame = device.frame;
 	if (entry && entry->copy && !memcmp(entry->copy, indices, size))
 	{
+		*remembered = entry;
+		*minimum = entry->minimum;
+		*maximum = entry->maximum;
+		/* The cache holds only 16-bit indices. Even rebased, this
+		range would include WebGL's primitive restart. */
+		if (*maximum - *minimum == 0xffff)
+			return FALSE;
 		if (entry->kept == index_cache.epoch)
 		{
 			if (!(entry->written & (1u << device.buffer_ring)))
-				return FALSE;
-			*minimum = entry->minimum;
-			*maximum = entry->maximum;
+				return index_cache_uploaded_get(entry, buffer, offset, as_is);
 			*buffer = index_cache.buffers[device.buffer_ring][entry->offset / INDEX_CACHE_PAGE_SIZE];
 			*offset = entry->offset % INDEX_CACHE_PAGE_SIZE;
 			return TRUE;
 		}
-		/* the second time the same: kept from now on, in the frames'
+		/* the same for long enough: kept from now on, in the frames'
 		buffers as each of them begins (index_cache_begin_frame) */
+		if (device.frame - entry->copied_frame < (1UL << entry->changes))
+			return index_cache_uploaded_get(entry, buffer, offset, as_is);
 		if (index_cache.used % INDEX_CACHE_PAGE_SIZE + size > INDEX_CACHE_PAGE_SIZE)
 			index_cache.used += INDEX_CACHE_PAGE_SIZE - index_cache.used % INDEX_CACHE_PAGE_SIZE;
 		if (index_cache.used + size > INDEX_CACHE_SIZE)
@@ -9055,24 +9425,35 @@ static BOOL index_cache_get(const WORD *indices, unsigned long count, unsigned l
 			index_cache.pending_count = 0;
 		}
 		if (index_cache.pending_count == INDEX_CACHE_SLOTS)
-			return FALSE;
+			return index_cache_uploaded_get(entry, buffer, offset, as_is);
 		entry->offset = index_cache.used;
 		entry->kept = index_cache.epoch;
 		entry->written = 0;
 		index_cache.used += (size + 15) & ~15UL;
 		index_cache.pending[index_cache.pending_count++] = entry;
-		return FALSE;
+		return index_cache_uploaded_get(entry, buffer, offset, as_is);
 	}
 	/* seen for the first time, or changed: remembered */
 	if (!entry)
+	{
 		entry = oldest;
+		entry->changes = 0;
+	}
+	else if (entry->kept == index_cache.epoch && entry->changes < INDEX_CACHE_CHANGES_MAXIMUM)
+	{
+		entry->changes++;
+	}
 	if (entry->capacity < count)
 	{
 		WORD *grown = realloc(entry->copy, size);
 
 		if (!grown)
 		{
+			/* (the array whose place this was is forgotten whole: not written
+			into the frames' buffers any more, and nothing uploaded is its) */
 			entry->address = NULL;
+			entry->kept = 0;
+			entry->uploaded_buffer = 0;
 			return FALSE;
 		}
 		entry->copy = grown;
@@ -9082,9 +9463,14 @@ static BOOL index_cache_get(const WORD *indices, unsigned long count, unsigned l
 	entry->address = indices;
 	entry->count = count;
 	entry->kept = 0;
+	entry->copied_frame = device.frame;
+	entry->drawn_frame = device.frame;
+	/* (what was uploaded is not these indices) */
+	entry->uploaded_buffer = 0;
 	index_extent(indices, count, 0, FALSE, minimum, maximum);
 	entry->minimum = (WORD)*minimum;
 	entry->maximum = (WORD)*maximum;
+	*remembered = entry;
 	return FALSE;
 }
 #endif
@@ -9096,6 +9482,10 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 	const WORD *source = index_data;
 	GLuint index_buffer = 0;
 	BOOL mirrored;
+#ifdef HALO_WEB
+	struct index_cache_entry *remembered = NULL;
+	BOOL extent_known = FALSE, streams_set = FALSE;
+#endif
 
 	if (!vertex_count || !index_data || !prepare_draw(FALSE))
 		return;
@@ -9115,20 +9505,66 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 	}
 #endif
 #ifdef HALO_WEB
-	if (!mirrored && primitive_type != D3DPT_QUADLIST &&
-		index_cache_get(index_data, vertex_count, &minimum, &maximum, &index_buffer, &index_offset))
+	if (!mirrored && primitive_type != D3DPT_QUADLIST)
 	{
-		trace_draw("indexed", primitive_type, vertex_count, NULL);
-		setup_streams(device.base_vertex_index + minimum, maximum - minimum + 1);
-		state_element_array_buffer(index_buffer);
-		glDrawElements(primitive_mode(primitive_type), (GLsizei)vertex_count, GL_UNSIGNED_SHORT, (const void *)index_offset);
-		return;
+		BOOL as_is = FALSE;
+		BOOL found = index_cache_get(index_data, vertex_count, &minimum, &maximum, &index_buffer, &index_offset,
+			&remembered, &as_is);
+
+		extent_known = remembered != NULL;
+		if (found && !as_is)
+		{
+			trace_draw("indexed", primitive_type, vertex_count, NULL);
+			setup_streams(device.base_vertex_index + minimum, maximum - minimum + 1);
+			state_element_array_buffer(index_buffer);
+			glDrawElements(primitive_mode(primitive_type), (GLsizei)vertex_count, GL_UNSIGNED_SHORT, (const void *)index_offset);
+			return;
+		}
+		/* An array not kept is one the game makes again as the camera moves,
+		with another smallest index each time: rebased by it, the draw's
+		attributes start at another vertex, a new vertex array each time
+		(vertex_array_cache). With debug.gpu_stable_vertex_arrays its indices
+		go up as they are and the attributes start at the base vertex,
+		wherever the smallest index is, when every stream is the mirror's.
+		(Not with index 65535 among them, which WebGL takes for a primitive
+		restart; a smallest index of 0 is rebased by nothing anyway.) */
+		if (found || (remembered && minimum && maximum < 0xffff && index_arrays_as_they_are()))
+		{
+			trace_draw("indexed", primitive_type, vertex_count, NULL);
+			streams_set = TRUE;
+			if (setup_streams_from(device.base_vertex_index + minimum, maximum - minimum + 1, minimum))
+			{
+				if (!found)
+				{
+					index_offset = index_upload(index_data, vertex_count * sizeof(WORD));
+					index_buffer = device.index_buffer;
+					index_cache_uploaded(remembered, index_buffer, index_offset, TRUE);
+					stats.streamed_bytes += vertex_count * sizeof(WORD);
+				}
+				state_element_array_buffer(index_buffer);
+				glDrawElements(primitive_mode(primitive_type), (GLsizei)vertex_count, GL_UNSIGNED_SHORT,
+					(const void *)index_offset);
+				return;
+			}
+			/* (a stream of this draw is not the mirror's, and its attributes
+			start at the smallest index: rebased indices, and when the frame
+			has the array's as they are, for this draw alone) */
+			if (found)
+				remembered = NULL;
+		}
 	}
+	/* (the cache has the extent of the array it remembers) */
+	if (!extent_known)
 #endif
 	index_extent(index_data, vertex_count, generation, mirrored, &minimum, &maximum);
-	trace_draw("indexed", primitive_type, vertex_count, NULL);
-	/* (the streams from the base vertex on: index i is vertex base + i) */
-	setup_streams(device.base_vertex_index + minimum, maximum - minimum + 1);
+#ifdef HALO_WEB
+	if (!streams_set)
+#endif
+	{
+		trace_draw("indexed", primitive_type, vertex_count, NULL);
+		/* (the streams from the base vertex on: index i is vertex base + i) */
+		setup_streams(device.base_vertex_index + minimum, maximum - minimum + 1);
+	}
 	if (mirrored)
 	{
 		/* the attributes start at vertex minimum */
@@ -9141,6 +9577,16 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 	count = vertex_count;
 	if (primitive_type == D3DPT_QUADLIST)
 	{
+#ifdef HALO_WEB
+		/* Expand straight into wide scratch. Growing it after quad_indices
+		would invalidate the 16-bit input. */
+		if (!xgpu_capabilities.base_vertex && maximum - minimum == 0xffff)
+		{
+			draw_wide_quads(0, vertex_count, index_data);
+			stats.streamed_bytes += vertex_count / 4 * 6 * (sizeof(GLuint) - sizeof(WORD));
+			return;
+		}
+#endif
 		indices = quad_indices(index_data, vertex_count, &count);
 		if (!indices)
 			return;
@@ -9150,19 +9596,38 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 	if (!xgpu_capabilities.base_vertex)
 	{
 		/* the indices are copied anyway: rebase them */
-		WORD *rebased = malloc(count * sizeof(WORD) + 2);
+		WORD *rebased;
 
-		if (!rebased)
+#ifdef HALO_WEB
+		if (maximum - minimum == 0xffff)
 		{
-			free(indices);
+			/* No rebase can avoid index 65535. In a 32-bit draw
+			it is an ordinary vertex, as it is for Direct3D. */
+			GLuint *wide = index_scratch(count, sizeof(GLuint));
+
+			if (wide)
+			{
+				for (index = 0; index < count; index++)
+					wide[index] = source[index];
+				glDrawElements(primitive_mode(primitive_type), (GLsizei)count, GL_UNSIGNED_INT,
+					(const void *)index_upload(wide, count * sizeof(GLuint)));
+				stats.streamed_bytes += count * (sizeof(GLuint) - sizeof(WORD));
+			}
 			return;
 		}
+#endif
+		/* Expanded quads can be rebased in place. */
+		rebased = indices ? indices : index_scratch(count, sizeof(WORD));
+		if (!rebased)
+			return;
 		for (index = 0; index < count; index++)
 			rebased[index] = (WORD)(source[index] - minimum);
-		glDrawElements(primitive_mode(primitive_type), (GLsizei)count, GL_UNSIGNED_SHORT,
-			(const void *)index_upload(rebased, count * sizeof(WORD)));
-		free(rebased);
-		free(indices);
+		index_offset = index_upload(rebased, count * sizeof(WORD));
+#ifdef HALO_WEB
+		if (remembered)
+			index_cache_uploaded(remembered, device.index_buffer, index_offset, FALSE);
+#endif
+		glDrawElements(primitive_mode(primitive_type), (GLsizei)count, GL_UNSIGNED_SHORT, (const void *)index_offset);
 		return;
 	}
 #endif
@@ -9174,7 +9639,6 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 #endif
 	glDrawElementsBaseVertex(primitive_mode(primitive_type), (GLsizei)count, GL_UNSIGNED_SHORT,
 		(const void *)index_offset, -(GLint)minimum);
-	free(indices);
 }
 
 #ifndef HALO_GLES
@@ -9487,20 +9951,7 @@ void WINAPI D3DDevice_End(void)
 	}
 	if (type == D3DPT_QUADLIST && first_vertex)
 	{
-		/* (the indices from the first vertex on, past what 16 bits hold) */
-		unsigned long index_count;
-		WORD *indices = quad_indices(NULL, count, &index_count);
-		GLuint *placed = indices ? malloc(index_count * sizeof(GLuint)) : NULL;
-
-		if (placed)
-		{
-			for (index = 0; index < index_count; index++)
-				placed[index] = (GLuint)(first_vertex + indices[index]);
-			glDrawElements(GL_TRIANGLES, (GLsizei)index_count, GL_UNSIGNED_INT,
-				(const void *)index_upload(placed, index_count * sizeof(GLuint)));
-			free(placed);
-		}
-		free(indices);
+		draw_wide_quads(first_vertex, count, NULL);
 	}
 	else if (type == D3DPT_QUADLIST)
 	{
@@ -10469,6 +10920,9 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 		device.stream_offset = 0;
 		device.index_offset = 0;
 		web_chunks_begin_frame();
+#ifdef HALO_WEB
+		vertex_array_cache_sweep();
+#endif
 #else
 		device.stream_offset = STREAM_BUFFER_SIZE; /* orphan next frame */
 		device.index_offset = INDEX_BUFFER_SIZE;

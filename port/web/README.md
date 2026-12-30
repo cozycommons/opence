@@ -250,10 +250,31 @@ node port/web/tests/map_import.mjs chromium firefox  # real manual import worker
 node port/web/tests/mcc_storage.mjs chromium firefox # real WasmFS MCC staging, synthetic bytes (needs emcc)
 python -m pytest -q tools/test_web_build.py  # the build's graph, version.json, the sockets, the menus
 node port/web/tests/smoke.mjs dist/halo-web-release  # the site in a headless Chromium (Playwright)
+node port/web/tests/pictures.mjs <revision>   # the draw path's pictures against another revision's (needs emcc)
 node port/web/tests/rooms.mjs dist/halo-web-release  # two browsers in a room (and mosquitto)
 node port/web/tests/webrtc_native.mjs chromium firefox  # the native builds' WebRTC with browsers
 node port/web/tests/internet.mjs build/web/site <maps folder>  # internet play with the Linux build
 ```
+
+The pictures test builds `tools/harness/tests/indexed_draws.c` for a browser three
+ways: with the draw path's functions (`port/linux/src/d3d8_gl.c`, from a Direct3D
+draw to the GL) as the revision named has them, as this tree has them, and as
+this tree has them with `debug.gpu_stable_vertex_arrays` on. A headless Chromium
+with software graphics draws the same scenes with each, and every frame's pixels
+must be equal; builds with a deliberate fault, one for each way the setting
+changes a draw, must differ. It compares the
+draw path alone, with shaders of its own: the game's pictures need the game's
+data, which no test here has.
+
+Every browser test opens its pages through `port/web/tests/test_browser.mjs`.
+On a machine whose test browsers must be held to something (one a person is
+using too: the game takes pointer lock on a click in its picture, and a locked
+pointer there is that person's mouse), set `TEST_BROWSER_INIT_SCRIPT` to a
+script that every page and frame then runs before its own, and
+`TEST_BROWSER_READY` to a JavaScript expression that is true in a page where
+that script took hold. A test whose script cannot be read opens no page, and a
+page where the expression is not true is sent no click: either fails the test.
+With neither set, the tests run as before.
 
 The smoke, rooms and internet browser tests answer the optional public
 analytics script with empty JavaScript. Their local page checks therefore
@@ -326,6 +347,19 @@ multiply-adds). `tools/web_build.py` writes the graph.
   `main` runs on a Web Worker, where it may block; the page's own thread only
   passes events. The game's canvas is moved to that worker
   (`OFFSCREENCANVASES_TO_PTHREAD`).
+- **Saving before exit.** With the game still running, call
+  `Module._cozy_save_checkpoint()` once to request a save. While
+  `Module._cozy_save_checkpoint_pending()` is true, yield to the browser
+  and call `_cozy_save_checkpoint()` again to collect the result. Use one
+  caller and drain the request before starting another. Only **1** (written)
+  and **2** (no solo campaign checkpoint to save) are safe to leave.
+  **0** means busy while pending, otherwise failure. Warn on failure or
+  timeout. Keep the worker alive until completion. Requests and unread
+  results expire after five seconds. A write already in progress may finish
+  later. Drain its failed result before retrying. The worker validates a
+  copy of the solo checkpoint and replaces the previous save only after
+  closing the complete file. A browser without OPFS file moves reports
+  failure. Staying on the page leaves play and the revert point intact.
 - **Frames.** A worker's canvas shows what was drawn when the worker returns
   to its event loop, so `main.c` runs one iteration of the game's loop for
   each of the browser's frames (`emscripten_set_main_loop`) instead of its
@@ -422,7 +456,14 @@ multiply-adds). `tools/web_build.py` writes the graph.
   writes a few words of it itself (`port/web/src/web_shared.h`): the frames
   shown, whose count standing still while a map loads makes the page say
   so, and the touch controls' state, which `web_touch.c` hands the game as
-  the Android host does (`touch_input.c`).
+  the Android host does (`touch_input.c`). The last words are running totals
+  for a page that measures the game: vertex arrays made and deleted, shaders
+  compiled, the bytes of their text, and programs linked. The renderer makes
+  its programs while a map loads (the map's materials, those most maps need,
+  and those an earlier visit to the map needed), and one first needed later
+  holds a frame up. A test of a real game takes the totals when the game is
+  first playable and again after playing: on a map played before, the
+  shaders and programs must not have grown.
 - **SDL.** SDL 3.4.16, the release the other builds use, built as an
   Emscripten port: windows, input, controllers and audio (an AudioWorklet).
   Its buffer is SDL's own size, not the desktop's 512 frames, which

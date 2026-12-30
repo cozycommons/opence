@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from harness import CHECK_FAILED, function, mutated, run  # noqa: E402
+from harness import ABI_FLAGS, CHECK_FAILED, function, mutated, run  # noqa: E402
 from harness.audio import mixer_source  # noqa: E402
 
 CASES = ['reference',
@@ -94,7 +94,7 @@ def build_mixer(generated_code, fixture="mixer"):
     for name, text in generated_code:
         (work / name).write_text(text)
     executable = work / (fixture + ".exe")
-    command = [os.environ.get("CC", "clang"), "-m32", "-std=gnu99", "-O2", "-Wall", "-Werror",
+    command = [os.environ.get("CC", "clang"), *ABI_FLAGS, "-std=gnu99", "-O2", "-Wall", "-Werror",
                "-Wno-unused-function", "-Wno-unused-variable",
                "-I", str(root / "tools/harness/include"), "-I", str(work),
                str(root / "tools/harness/tests" / (fixture + ".c")), "-o", str(executable)]

@@ -38,16 +38,20 @@ WebAssembly passes alike) into a trap.
 import json
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .android_build import VARIADIC_PROTOTYPE_FILES
 from .embed_assets import hud_assets_build, hud_configure_inputs
-from .linux_build import (GAME_FLAGS, NO_BUILTIN_WCS_FLAGS, THIRD_PARTY_INCLUDES, XDK_INCLUDE,
+from .linux_build import (GAME_FLAGS, LINUX_PROFILE, NO_BUILTIN_WCS_FLAGS, THIRD_PARTY_INCLUDES, XDK_INCLUDE,
                           common_third_party_objects, compile_launcher, configuration_defines,
-                          game_defines_and_includes, game_sources, quote_path, updater_defines, xdk_headers)
+                          game_defines_and_includes, game_sources, pgo_mode, pgo_profile, profile_use_flags,
+                          quote_path, updater_defines, xdk_headers)
 from .ninja_syntax import Writer
 from . import talking_timer_pack
+from .web_build_support import llvm_root
 
 PORT_DIR = Path("port/web")
 LINUX_DIR = Path("port/linux")
@@ -60,7 +64,8 @@ SDL_TAG = "release-3.4.16"
 # the game's functions the page (port/web/site) calls on its module, besides
 # main: tools/test_web_build.py checks that it names them all
 PAGE_EXPORTS = ["_main", "_malloc", "_free", "_web_state", "_web_net_receive", "_web_net_peer_lost",
-                "_web_p2p_fingerprint", "_web_p2p_described", "_web_p2p_receive"]
+                "_web_p2p_fingerprint", "_web_p2p_described", "_web_p2p_receive",
+                "_cozy_save_checkpoint", "_cozy_save_checkpoint_pending"]
 # the page's fonts, the menus' own (port/assets/fonts)
 SITE_FONTS = ["OpenCE-Regular.ttf", "Overpass-750.ttf", "Overpass-900.ttf"]
 # the memory watch by page contents, shared with the Android host
@@ -140,6 +145,22 @@ def find_emcc(sln: Any) -> Optional[str]:
     return None
 
 
+def web_profile(n: Writer, sln: Any, emcc: str) -> Optional[Path]:
+    """The recorded profile this build is optimised with (linux_build.py's
+    pgo_profile), or None. What must be able to read it is Emscripten's own
+    clang: emcc --version tells Emscripten's version, not its clang's. One
+    that is not found has no llvm-profdata to go with it either, which
+    web_build_support.py needs."""
+    clang: Optional[str] = None
+    if pgo_mode(sln) != "off" or getattr(sln, "port_pgo_profile", None):
+        try:
+            clang = shutil.which("clang", path=llvm_root(emcc))
+        except (OSError, subprocess.CalledProcessError):
+            pass
+    return pgo_profile(n, sln, "web", LINUX_PROFILE if pgo_mode(sln) == "train" else None, [LINUX_PROFILE], clang,
+                       f"no clang found for {emcc} (em-config LLVM_ROOT)")
+
+
 def site_sources() -> List[Path]:
     """the page's files (port/web/site), copied beside halo.js"""
     return sorted(path for path in (PORT_DIR / "site").rglob("*") if path.is_file())
@@ -192,12 +213,28 @@ def generate_web_build(n: Writer, sln: Any) -> None:
     )
     n.build(outputs=sdl_stamp, implicit_outputs=[sdl_license], rule="web_sdl3", implicit=[SDL_PORT, BUILD_SUPPORT])
 
+    # profile-guided optimisation with the Linux build's profile, as the
+    # Android build has it: the game and platform code are the same, and
+    # functions that differ, or that its training never ran
+    # (web_build_support.py), simply go without. It changes which code is
+    # inlined and how it is laid out, not what it computes.
+    recorded = web_profile(n, sln, emcc)
+    profile = build_dir / "halo_web.profdata" if recorded else None
+    if profile:
+        n.rule(
+            name="web_profile",
+            command=f"$python {BUILD_SUPPORT} profile --emcc $web_emcc $in $out",
+            description="WEB PROFILE $out",
+        )
+        n.build(outputs=profile, rule="web_profile", inputs=recorded, implicit=[BUILD_SUPPORT])
+
     abi_flags = list(WEB_ABI_FLAGS)
     if release:
         abi_flags = [f for f in abi_flags if f != "-g2"]
-    abi = " ".join(abi_flags + configuration_defines(sln))
+    abi = " ".join(abi_flags + configuration_defines(sln) + profile_use_flags(profile))
     code = " ".join(WEB_CODE_FLAGS)
-    implicit_headers = [*xdk_headers(), prefix_header, semantics_header, platform_semantics_header, sdl_stamp]
+    implicit_headers = [*xdk_headers(), prefix_header, semantics_header, platform_semantics_header, sdl_stamp,
+                        *([profile] if profile else [])]
     objects: List[Path] = []
 
     def add_object(source: Path, cflags: str) -> None:

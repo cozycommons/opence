@@ -435,7 +435,8 @@ def generate_android_build(n: Writer, sln: Any, required: bool = False) -> None:
     # profile-guided optimisation with the Linux build's profile (committed,
     # or trained by the Linux build with --pgo=train): the game and platform
     # code are the same, and functions that differ simply go without
-    profile = pgo_profile(sln, LINUX_PROFILE if pgo_mode(sln) == "train" else None, [LINUX_PROFILE], guest_cc)
+    profile = pgo_profile(n, sln, "android", LINUX_PROFILE if pgo_mode(sln) == "train" else None, [LINUX_PROFILE],
+                          guest_cc)
     profile_flags = " ".join(profile_use_flags(profile))
     if profile:
         tool_implicit.append(profile)

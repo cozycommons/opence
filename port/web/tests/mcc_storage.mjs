@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { newContext } from './test_browser.mjs';
 const require = createRequire(import.meta.url);
 const playwright = require('playwright');
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -91,7 +92,7 @@ HaloMapStorage.startGame().then(()=>{
       ['sidecar', 'sidecar_reload'], ['begin_proxy_delayed', 'recovered']];
     if (engine === 'chromium') groups.push(['quota_refused']);
     for (const scenarios of groups) {
-      const context = await browser.newContext();
+      const context = await newContext(browser);
       for (const scenario of scenarios) {
       const page = await context.newPage();
       const pageErrors = [];

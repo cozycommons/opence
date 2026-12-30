@@ -75,7 +75,20 @@ enum
 	_web_scene_local_players = _web_scene_bots + 1,
 	_web_scene_map = _web_scene_local_players + 1,
 	WEB_SCENE_MAP_WORDS = 8,
-	WEB_SHARED_WORDS = _web_scene_map + WEB_SCENE_MAP_WORDS,
+	/* the game's, for a page that measures it: the vertex arrays the
+	renderer made and deleted since the game started (they wrap), which a
+	page takes at two times to know how many a frame. An older halo.wasm
+	has no such words: a page must know which build it reads */
+	_web_vertex_arrays_made = _web_scene_map + WEB_SCENE_MAP_WORDS,
+	_web_vertex_arrays_deleted = _web_vertex_arrays_made + 1,
+	/* and the shaders it compiled, the bytes of their text, and the
+	programs it linked, since the game started: a page takes them when the
+	game is first playable and again later, and what they grew by was made
+	while somebody played */
+	_web_shaders_compiled = _web_vertex_arrays_deleted + 1,
+	_web_shader_source_bytes = _web_shaders_compiled + 1,
+	_web_programs_linked = _web_shader_source_bytes + 1,
+	WEB_SHARED_WORDS = _web_programs_linked + 1,
 };
 
 #define WEB_TOUCH_INPUTS 17

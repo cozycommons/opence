@@ -322,6 +322,7 @@ void frame_scene_match(const char *map, int again, int mode, int players, int bo
 
 static struct
 {
+	__typeof__(halo_glShaderSource) ShaderSource;
 	__typeof__(halo_glCompileShader) CompileShader;
 	__typeof__(halo_glLinkProgram) LinkProgram;
 	__typeof__(halo_glGetShaderiv) GetShaderiv;
@@ -335,6 +336,8 @@ static struct
 	__typeof__(halo_glGenerateMipmap) GenerateMipmap;
 	__typeof__(halo_glBufferData) BufferData;
 	__typeof__(halo_glBufferSubData) BufferSubData;
+	__typeof__(halo_glGenVertexArrays) GenVertexArrays;
+	__typeof__(halo_glDeleteVertexArrays) DeleteVertexArrays;
 	__typeof__(halo_glReadPixels) ReadPixels;
 	__typeof__(halo_glGetError) GetError;
 	__typeof__(halo_glCheckFramebufferStatus) CheckFramebufferStatus;
@@ -396,14 +399,38 @@ static void count_draw(GLenum mode, GLsizei count)
 		costs.counts[_frame_count_triangles] += (uint32_t)count - 2;
 }
 
+/* several threads can add to the same total, which wraps at 32 bits */
+static void add_web_total(int word, uint32_t amount)
+{
+	__atomic_fetch_add((volatile uint32_t *)&web_shared[word], amount, __ATOMIC_RELAXED);
+}
+
+/* (a shader's text, a compile and a link also add to running totals in the
+page's words, whether or not the frames are recorded: the record keeps only
+the last frames, and what matters is whether any came after the loading) */
+static void counted_ShaderSource(GLuint shader, GLsizei count, const GLchar *const *strings, const GLint *lengths)
+{
+	GLsizei index;
+
+	for (index = 0; index < count; index++)
+	{
+		uint32_t bytes = lengths && lengths[index] >= 0 ? (uint32_t)lengths[index] : (uint32_t)strlen(strings[index]);
+
+		add_web_total(_web_shader_source_bytes, bytes);
+	}
+	gl.ShaderSource(shader, count, strings, lengths);
+}
+
 static void counted_CompileShader(GLuint shader)
 {
+	add_web_total(_web_shaders_compiled, 1);
 	frame_count_add(_frame_count_shaders_compiled, 1);
 	frame_cost_scope(_frame_cost_shaders, gl.CompileShader(shader);)
 }
 
 static void counted_LinkProgram(GLuint program)
 {
+	add_web_total(_web_programs_linked, 1);
 	frame_count_add(_frame_count_shaders_linked, 1);
 	frame_cost_scope(_frame_cost_shaders, gl.LinkProgram(program);)
 }
@@ -512,6 +539,20 @@ static GLenum counted_CheckFramebufferStatus(GLenum target)
 	return status;
 }
 
+/* (not in the frame's record, which has no room: running totals in the
+page's words, whether or not the frames are recorded) */
+static void counted_GenVertexArrays(GLsizei count, GLuint *arrays)
+{
+	add_web_total(_web_vertex_arrays_made, (uint32_t)count);
+	gl.GenVertexArrays(count, arrays);
+}
+
+static void counted_DeleteVertexArrays(GLsizei count, const GLuint *arrays)
+{
+	add_web_total(_web_vertex_arrays_deleted, (uint32_t)count);
+	gl.DeleteVertexArrays(count, arrays);
+}
+
 static void counted_DrawArrays(GLenum mode, GLint first, GLsizei count)
 {
 	count_draw(mode, count);
@@ -529,6 +570,7 @@ void frame_costs_wrap_gl(void)
 #define COUNT(name) \
 	gl.name = halo_gl##name; \
 	halo_gl##name = counted_##name;
+	COUNT(ShaderSource)
 	COUNT(CompileShader)
 	COUNT(LinkProgram)
 	COUNT(GetShaderiv)
@@ -542,6 +584,8 @@ void frame_costs_wrap_gl(void)
 	COUNT(GenerateMipmap)
 	COUNT(BufferData)
 	COUNT(BufferSubData)
+	COUNT(GenVertexArrays)
+	COUNT(DeleteVertexArrays)
 	COUNT(ReadPixels)
 	COUNT(GetError)
 	COUNT(CheckFramebufferStatus)

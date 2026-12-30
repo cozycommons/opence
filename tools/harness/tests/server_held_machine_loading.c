@@ -148,6 +148,7 @@ static struct network_game *global_network_game_client_get(void) { return NULL; 
 static struct network_game *network_game_client_get_game(struct network_game *game) { return game; }
 static void server_director_machines_loaded(void) { }
 static void mcc_load_network_disconnect(void) { }
+static void tick_catch_up_reset(void) {}
 static void network_game_server_remove_players_gone_while_loading(struct network_game_server *s) { (void)s; }
 static void real_all_machines_have_loaded(struct network_game_server *s);
 static void network_game_server_all_machines_have_loaded(struct network_game_server *s)

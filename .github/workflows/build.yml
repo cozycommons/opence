@@ -136,7 +136,7 @@ jobs:
           # the dedicated server: --version, and --server without maps refused (exit code 2); its cases with
           # clients need the retail maps, and are skipped
           python -m pytest -q tools/test_dedicated_server.py
-          python -m pytest -q tools/test_release_build.py tools/test_release.py
+          python -m pytest -q tools/test_release_build.py tools/test_release.py tools/test_pgo_build.py
           python tools/test_light_storage.py
           python -m pytest -q \
             tools/test_mcc_local_package.py tools/test_mcc_server.py tools/test_mcc_share_menu.py tools/test_mcc_resource_selection.py tools/test_mcc_identity_candidates.py \
@@ -258,7 +258,8 @@ jobs:
       - name: Release
         env:
           HALO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        run: python3 tools/ci_build.py android release
+        # (--pgo=off: the runner's clang is 18, and the profiles need 22)
+        run: python3 tools/ci_build.py android release --pgo=off
 
       # the touch controls' layout and gyroscope maths (the runner's JDK)
       - name: Test the touch layout and MCC importer
@@ -326,7 +327,8 @@ jobs:
         run: python tools/ci_build.py windows debug
 
       - name: Release
-        run: python tools/ci_build.py windows release
+        # (--pgo=off: the runner's clang is 20, and the profiles need 22)
+        run: python tools/ci_build.py windows release --pgo=off
 
       - name: Test MCC model geometry
         shell: pwsh

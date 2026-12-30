@@ -21,6 +21,7 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { cpus, tmpdir } from 'node:os';
 import path from 'node:path';
+import { newPage } from './test_browser.mjs';
 
 const require = createRequire(import.meta.url);
 const playwright = require('playwright');
@@ -94,7 +95,7 @@ async function run(program, kind, loss, rounds) {
   const browser = await playwright[kind].launch();
   try {
     await ready;
-    const page = await browser.newPage();
+    const page = await newPage(browser);
     await page.setContent('<!doctype html><title>WebRTC</title>');
     const fingerprint = await page.evaluate(async () => {
       const pc = new RTCPeerConnection();

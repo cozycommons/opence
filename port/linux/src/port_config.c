@@ -951,6 +951,11 @@ static const struct config_setting config_settings[] =
 		"false, they walk through each other (the AI's characters they still\n"
 		"bump into). PLAYER COLLISIONS in co-op's Server Setup > Co-op Options\n"
 		"writes its choice here." },
+	{ "network.smooth_catch_up", _config_boolean, "false", "HALO_NET_SMOOTH_CATCH_UP", _environment_value, _platform_all,
+		"A network game's ticks after a stall of this machine (a hitch, a\n"
+		"window in the background) run a few a frame over the next 8 frames,\n"
+		"rather than all in the first, up to 30. Changes count from the next\n"
+		"map." },
 	{ "network.vehicle_riding", _config_boolean, "false", "HALO_NET_VEHICLE_RIDING", _environment_value, _platform_all,
 		"Host: the base setting: players standing on a moving vehicle are\n"
 		"carried by it (co-op's options in Server Setup set it). In\n"
@@ -1513,6 +1518,12 @@ static const struct config_setting config_settings[] =
 		"Log the renderer's draw counts once a second, and when a map's geometry buffers are made, replaced or released." },
 	{ "debug.gpu_log_programs", _config_boolean, "false", "HALO_GPU_LOG_PROGRAMS", _environment_set_is_true, _platform_web,
 		"Log the state behind each shader program first needed while playing, for tools/web_common_programs.py." },
+	{ "debug.gpu_stable_vertex_arrays", _config_boolean, "false", "HALO_GPU_STABLE_VERTEX_ARRAYS",
+		_environment_set_is_true, _platform_web,
+		"An experiment: the indices of an array the game makes again each frame go\n"
+		"to the browser as they are, not less their smallest, so that its draws\n"
+		"keep one vertex array while the camera moves; draws without indices\n"
+		"from different first vertices of one buffer keep one too." },
 	{ "debug.gpu_trace_frame", _config_integer, "-1", "HALO_GPU_TRACE", _environment_value, _platform_all,
 		"Log every draw of this frame; -1 none." },
 	{ "debug.gpu_trace_constants", _config_boolean, "false", "HALO_GPU_TRACE_CONSTANTS", _environment_set_is_true, _platform_all,

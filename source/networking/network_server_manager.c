@@ -488,6 +488,7 @@ symbols in this file:
 #include "bots.h" /* port: port/linux/game/bots.c */
 #include "mcc_cache.h" /* port: identify the map before publishing its title */
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
+#include "tick_catch_up.h" /* port: port/linux/game/tick_catch_up.c */
 
 #include "../src/p2p.h" /* port: port/linux/src/p2p_lobby.c */
 
@@ -2733,6 +2734,7 @@ void network_game_server_all_machines_have_loaded(
 		server_director_machines_loaded();
 	mcc_load_network_disconnect(); /* port: the MCC conversion wait is over */
 
+	tick_catch_up_reset(); /* port: the game owes no tick from before it */
 	server->state = _network_game_server_state_ingame;
 	server->time_of_first_client_loading_completion = 0;
 	/* (the machines that loaded first waited in silence: their timeouts

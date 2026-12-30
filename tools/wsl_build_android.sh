@@ -6,7 +6,7 @@
 # endings, only the changed files). build/ stays there, so builds are
 # incremental. The APK is copied back to dist/android/.
 #
-#     wsl -d Ubuntu -- bash /mnt/c/path/to/the/repository/tools/wsl_build_android.sh [--release]
+#     wsl -d Ubuntu -- bash /mnt/c/path/to/the/repository/tools/wsl_build_android.sh [--release [--pgo=off]]
 set -euo pipefail
 
 # (not from ~/.profile: under set -u, Ubuntu's .bashrc stops at its unset PS1)
@@ -20,7 +20,8 @@ FLAVOR=debug
 CONFIGURE=()
 if [ "${1:-}" = "--release" ]; then
 	FLAVOR=release
-	CONFIGURE+=(--release)
+	# (with any more options for configure.py)
+	CONFIGURE+=("$@")
 fi
 
 bash "$SOURCE/tools/wsl_sync_tree.sh" "$SOURCE" "$HOME/halo-build/mirror" "$WORK"
