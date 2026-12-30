@@ -1545,9 +1545,10 @@ short main_get_window_count(
 	return single_window ? 1 : PIN(local_player_count(), 1, MAXIMUM_WINDOWS);
 }
 
-#ifdef HALO_PROFILE
+#if defined(HALO_PROFILE) || defined(HALO_WEB)
 /* port: whether the main menu's map is the one loaded (profile_console.c: a
-recording of debug.profile_record_when = "game" waits for another) */
+recording of debug.profile_record_when = "game" waits for another; web exit
+checkpointing skips the main menu map) */
 boolean main_menu_is_loaded(
 	void)
 {
