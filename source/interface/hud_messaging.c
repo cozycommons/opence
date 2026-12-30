@@ -1294,7 +1294,7 @@ void hud_print_message(
 
 /* port: print another player's kill line (display.kill_feed) without ever
 evicting or pushing off the player's own messages, pickups or objectives */
-void hud_messaging_port_print_kill(
+void hud_print_kill_feed_message(
 	short local_player_index,
 	wchar_t const *message_text)
 {

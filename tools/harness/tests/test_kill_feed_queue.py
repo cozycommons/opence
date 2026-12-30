@@ -1,6 +1,5 @@
 """Other players' kill lines in the HUD messages (display.kill_feed, off by default):
-prints kills between two other players for each uninvolved local player using the map's
-0x4E/0x4F format, caps ambient kills at two in the 4-slot queue, and guarantees the player's
+prints other players' deaths for each uninvolved local player in the map's own words, caps ambient kills at two in the 4-slot queue, and guarantees the player's
 own messages, pickups and objective lines always win both eviction and display order."""
 
 import re
@@ -40,9 +39,10 @@ def generated(fault=None):
         function(hud, "find_ambient_hud_message"),
         function(hud, "compare_messages"),
         function(hud, "hud_print_message"),
-        function(hud, "hud_messaging_port_print_kill"),
+        function(hud, "hud_print_kill_feed_message"),
         function(hud, "hud_add_item_message"),
-        function(engine, "game_engine_print_other_kill"),
+        function(engine, "game_engine_kill_feed_enabled"),
+        function(engine, "game_engine_kill_feed_show"),
     ])
     if fault:
         if fault[0] in types:
@@ -54,15 +54,15 @@ def generated(fault=None):
 
 @pytest.mark.parametrize("case", CASES)
 def test_case(case):
-    status, output = run(build("kill_feed_hud", generated()), case)
+    status, output = run(build("kill_feed_queue", generated()), case)
     assert status == 0, output
 
 
 @pytest.mark.parametrize("case, fault", [
     # setting ignored: prints even when display.kill_feed is off
-    ("setting-off", ('!config_boolean("display.kill_feed")', "0")),
-    # betrayal message not accepted
-    ("other-kill-and-betrayal", ("message != _game_engine_message_killed_by_friendly_fire", "1")),
+    ("setting-off", ("!game_engine_kill_feed_enabled()", "0")),
+    # an empty line printed for a map without the text
+    ("other-kill-and-betrayal", ("if (!buffer[0])", "if (0)")),
     # killer not excluded in split screen
     ("split-screen", ("iterator.datum_index != killing_player_index", "1")),
     # victim not excluded in split screen
@@ -79,7 +79,7 @@ def test_case(case):
     ("own-messages-win-display", ("if (message_a->valid && message_a->pad8B != message_b->pad8B)", "if (0)")),
 ])
 def test_negative_control(case, fault):
-    status, output = run(build("kill_feed_hud", generated(fault)), case)
+    status, output = run(build("kill_feed_queue", generated(fault)), case)
     assert status == CHECK_FAILED, output
 
 
@@ -88,7 +88,7 @@ def test_setting_menu_and_wiring():
     assert '"display.kill_feed", _config_boolean, "false", "HALO_KILL_FEED"' in config
 
     # Menu generator and committed XML match and include KILL FEED on Multiplayer HUD
-    name = "main_menu.settings_select.player_setup.player_profile_edit.network_setup.multiplayer_hud.xml"
+    name = "main_menu.settings_select.player_setup.player_profile_edit.video_settings.multiplayer_hud.xml"
     xml = (ROOT / "port/assets/menus/ce" / name).read_text(encoding="utf-8")
     assert xml == "\n".join(port_settings.settings_files()[name])
     assert 'setting="display.kill_feed"' in xml
@@ -97,7 +97,7 @@ def test_setting_menu_and_wiring():
     killed = function(read("source/game/game_engine.c"), "game_engine_player_killed")
     assert killed.index("if (!dead_player->quit_out_of_game)") < \
         killed.index("game_show_score_extended(") < \
-        killed.index("game_engine_print_other_kill(")
+        killed.index("game_engine_kill_feed_show(")
 
     # HUD messages draw through draw_unicode_string, which applies streamer mode's text_filter_unicode
     hud_update = function(read("source/interface/hud_messaging.c"), "hud_messaging_update")
