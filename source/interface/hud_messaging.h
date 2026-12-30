@@ -47,10 +47,6 @@ short hud_messaging_port_message_count(
 /* port: the message area in this view, or NULL for none (network_chat.c) */
 union rectangle2d const *hud_messaging_port_bounds(
 	void);
-/* port: other players' kill lines (display.kill_feed, game_engine.c) */
-void hud_messaging_port_print_kill(
-	short local_player_index,
-	wchar_t const *message);
 
 void scripted_hud_set_state_message(
 	short message_index);
@@ -89,6 +85,11 @@ void scripted_hud_messages_clear(
 void hud_render_timer(
 	void);
 void hud_print_message(
+	short local_player_index,
+	wchar_t const *message);
+/* port: another player's kill line (display.kill_feed, game_engine.c): at most
+two at once, and never in place of the player's own */
+void hud_print_kill_feed_message(
 	short local_player_index,
 	wchar_t const *message);
 void hud_add_item_message(
