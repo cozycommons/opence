@@ -9279,51 +9279,16 @@ void WINAPI D3DDevice_SetIndices(D3DIndexBuffer *index_data, UINT base_vertex_in
 	D3D__IndexData = index_data ? (WORD *)index_data->Data : NULL;
 }
 
-#ifdef HALO_WEB
-static BOOL index_arrays_as_they_are(void);
-#endif
-
 void WINAPI D3DDevice_DrawVertices(D3DPRIMITIVETYPE primitive_type, UINT start_vertex, UINT vertex_count)
 {
-	unsigned long back = 0;
-
 	if (!vertex_count || !prepare_draw(FALSE))
 		return;
 	trace_draw("draw", primitive_type, vertex_count, NULL);
-#ifdef HALO_WEB
-	/* A draw's attributes start at its first vertex, so the draws of one
-	buffer from different first vertices (a cell of detail objects each, a part
-	of the dynamic vertices each) have a vertex array each
-	(vertex_array_cache). With debug.gpu_stable_vertex_arrays the attributes
-	start at the buffer's vertex 0 and the draw says where its first is, when
-	every stream is the mirror's: one vertex array for them all. Quads are
-	drawn with the indices written once (create_sequential_quad_buffer), which
-	have a quad for every four vertices from 0 on: from the first vertex's own
-	quad there, if it is one of them and the draw ends within them. */
-	if (start_vertex && index_arrays_as_they_are() && (primitive_type != D3DPT_QUADLIST ||
-		(device.sequential_quad_buffer && start_vertex % 4 == 0 &&
-		start_vertex <= SEQUENTIAL_QUAD_VERTICES && vertex_count <= SEQUENTIAL_QUAD_VERTICES - start_vertex)))
-	{
-		back = start_vertex;
-	}
-#endif
-	back = setup_streams_from(start_vertex, vertex_count, back);
+	setup_streams(start_vertex, vertex_count);
 	if (primitive_type != D3DPT_QUADLIST)
-	{
-		glDrawArrays(primitive_mode(primitive_type), (GLint)back, (GLsizei)vertex_count);
-	}
-#ifdef HALO_WEB
-	else if (back)
-	{
-		state_element_array_buffer(device.sequential_quad_buffer);
-		glDrawElements(GL_TRIANGLES, (GLsizei)(vertex_count / 4 * 6), GL_UNSIGNED_SHORT,
-			(const void *)(back / 4 * 6 * sizeof(WORD)));
-	}
-#endif
+		glDrawArrays(primitive_mode(primitive_type), 0, (GLsizei)vertex_count);
 	else
-	{
 		draw_sequential_quads(vertex_count);
-	}
 	gl_check_errors("draw");
 }
 
@@ -9479,21 +9444,6 @@ static BOOL index_cache_replace_first(const struct index_cache_entry *candidate,
 	return candidate->kept != index_cache.epoch && other->kept == index_cache.epoch;
 }
 
-/* debug.gpu_stable_vertex_arrays, read again when a setting changes */
-static BOOL index_arrays_as_they_are(void)
-{
-	static BOOL read, enabled;
-	static unsigned long read_at;
-
-	if (!read || read_at != config_changes())
-	{
-		read = TRUE;
-		read_at = config_changes();
-		enabled = config_boolean("debug.gpu_stable_vertex_arrays") != 0;
-	}
-	return enabled;
-}
-
 /* the draw uploaded the entry's indices to the buffer at offset: rebased, or
 as they are. (Not the frame's own buffer, which web_chunk_get gives when there
 is no memory for another: the next draw writes that one from its start again.) */
@@ -9640,7 +9590,7 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 	BOOL mirrored;
 #ifdef HALO_WEB
 	struct index_cache_entry *remembered = NULL;
-	BOOL extent_known = FALSE, streams_set = FALSE;
+	BOOL extent_known = FALSE;
 #endif
 
 	if (!vertex_count || !index_data || !prepare_draw(FALSE))
@@ -9676,51 +9626,14 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 			glDrawElements(primitive_mode(primitive_type), (GLsizei)vertex_count, GL_UNSIGNED_SHORT, (const void *)index_offset);
 			return;
 		}
-		/* An array not kept is one the game makes again as the camera moves,
-		with another smallest index each time: rebased by it, the draw's
-		attributes start at another vertex, a new vertex array each time
-		(vertex_array_cache). With debug.gpu_stable_vertex_arrays its indices
-		go up as they are and the attributes start at the base vertex,
-		wherever the smallest index is, when every stream is the mirror's.
-		(Not with index 65535 among them, which WebGL takes for a primitive
-		restart; a smallest index of 0 is rebased by nothing anyway.) */
-		if (found || (remembered && minimum && maximum < 0xffff && index_arrays_as_they_are()))
-		{
-			trace_draw("indexed", primitive_type, vertex_count, NULL);
-			streams_set = TRUE;
-			if (setup_streams_from(device.base_vertex_index + minimum, maximum - minimum + 1, minimum))
-			{
-				if (!found)
-				{
-					index_offset = index_upload(index_data, vertex_count * sizeof(WORD));
-					index_buffer = device.index_buffer;
-					index_cache_uploaded(remembered, index_buffer, index_offset, TRUE);
-					stats.streamed_bytes += vertex_count * sizeof(WORD);
-				}
-				state_element_array_buffer(index_buffer);
-				glDrawElements(primitive_mode(primitive_type), (GLsizei)vertex_count, GL_UNSIGNED_SHORT,
-					(const void *)index_offset);
-				return;
-			}
-			/* (a stream of this draw is not the mirror's, and its attributes
-			start at the smallest index: rebased indices, and when the frame
-			has the array's as they are, for this draw alone) */
-			if (found)
-				remembered = NULL;
-		}
 	}
 	/* (the cache has the extent of the array it remembers) */
 	if (!extent_known)
 #endif
 	index_extent(index_data, vertex_count, generation, mirrored, &minimum, &maximum);
-#ifdef HALO_WEB
-	if (!streams_set)
-#endif
-	{
-		trace_draw("indexed", primitive_type, vertex_count, NULL);
-		/* (the streams from the base vertex on: index i is vertex base + i) */
-		setup_streams(device.base_vertex_index + minimum, maximum - minimum + 1);
-	}
+	trace_draw("indexed", primitive_type, vertex_count, NULL);
+	/* (the streams from the base vertex on: index i is vertex base + i) */
+	setup_streams(device.base_vertex_index + minimum, maximum - minimum + 1);
 	if (mirrored)
 	{
 		/* the attributes start at vertex minimum */

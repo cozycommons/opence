@@ -31,9 +31,11 @@ window.HaloNet = (() => {
   const BROKERS = ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt',
     'wss://test.mosquitto.org:8081/mqtt'];
   // (port/linux/src/port_config.c's network.stun_servers)
-  const ICE_SERVERS = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+  const DEFAULT_ICE_SERVERS = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
   const TOPIC_PREFIX = 'opence/web/1/room/';
   const HELLO_MS = 5000;
+  const HEARTBEAT_MS = 2000;
+  const KEEPALIVE = new Uint8Array([0]);
   const PEER_TIMEOUT_MS = 20000;
   // (a pair not connected by then starts again: an offer or an answer sent
   // before the other had its subscription is lost)
@@ -56,6 +58,76 @@ window.HaloNet = (() => {
   let game = null;
   const incoming = [];
   const listeners = new Set();
+  let stopHeartbeat = null;
+  let lastHiddenHello = 0;
+
+  function validIceServer(entry) {
+    if (!entry || typeof entry !== 'object') return false;
+    if (typeof entry.urls === 'string') return entry.urls.length > 0;
+    return Array.isArray(entry.urls) && entry.urls.length > 0 &&
+      entry.urls.every((url) => typeof url === 'string' && url.length > 0);
+  }
+
+  function resolveIceServers() {
+    const runtime = Array.isArray(window.COZY_ICE_SERVERS)
+      ? window.COZY_ICE_SERVERS.filter(validIceServer)
+      : [];
+    return [...runtime, ...DEFAULT_ICE_SERVERS];
+  }
+
+  function startBackgroundTimer(onTick, ms) {
+    if (typeof Worker === 'function' && typeof Blob === 'function' &&
+        typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      try {
+        const blob = new Blob([`setInterval(() => postMessage(0), ${ms});`], { type: 'text/javascript' });
+        const url = URL.createObjectURL(blob);
+        const worker = new Worker(url);
+        worker.onmessage = onTick;
+        return () => {
+          worker.terminate();
+          URL.revokeObjectURL(url);
+        };
+      } catch {
+        // fall through to setInterval
+      }
+    }
+    const id = setInterval(onTick, ms);
+    return () => clearInterval(id);
+  }
+
+  function hiddenKeepalive() {
+    if (!room) return;
+    const now = Date.now();
+    for (const peer of room.peers.values()) {
+      if (peer.open && peer.datagrams.readyState === 'open' && peer.datagrams.bufferedAmount < DATAGRAM_BUFFERED_LIMIT) {
+        try {
+          peer.datagrams.send(KEEPALIVE);
+        } catch {
+          // closing
+        }
+      }
+    }
+    if (now - lastHiddenHello >= HELLO_MS) {
+      lastHiddenHello = now;
+      room.tick();
+    }
+  }
+
+  function syncHeartbeat() {
+    const need = typeof document !== 'undefined' && Boolean(document.hidden) && Boolean(room);
+    if (need && !stopHeartbeat) {
+      lastHiddenHello = Date.now();
+      stopHeartbeat = startBackgroundTimer(hiddenKeepalive, HEARTBEAT_MS);
+    } else if (!need && stopHeartbeat) {
+      const stop = stopHeartbeat;
+      stopHeartbeat = null;
+      stop();
+    }
+  }
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', syncHeartbeat);
+  }
 
   // ---------- MQTT 3.1.1 over a WebSocket: connect, subscribe, publish at
   // QoS 0, ping
@@ -311,7 +383,7 @@ window.HaloNet = (() => {
     }
 
     peer(id, address) {
-      const connection = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+      const connection = new RTCPeerConnection({ iceServers: resolveIceServers() });
       // (both ends make the same two channels: no negotiation of them)
       const reliable = connection.createDataChannel('streams', { negotiated: true, id: 0, ordered: true });
       const datagrams = connection.createDataChannel('datagrams', { negotiated: true, id: 1, ordered: false,
@@ -446,6 +518,7 @@ window.HaloNet = (() => {
   // a frame from another browser, to the game (queued until the game is
   // there)
   function deliver(peer, reliable, bytes) {
+    if (bytes.length === 1 && bytes[0] === 0) return;
     if (bytes.length < 1 || bytes.length > MAXIMUM_FRAME) return;
     if (!game) {
       if (incoming.length < 256) incoming.push([peer.address, reliable, bytes]);
@@ -481,6 +554,7 @@ window.HaloNet = (() => {
       const secret = new Uint8Array(secretHex.match(/../g).map((pair) => parseInt(pair, 16)));
       room = new Room(secret, brokers && brokers.length ? brokers : BROKERS);
       await room.start();
+      syncHeartbeat();
       changed();
       return status();
     },
@@ -491,6 +565,7 @@ window.HaloNet = (() => {
     leave() {
       if (room) room.leave();
       room = null;
+      syncHeartbeat();
       changed();
     },
     // a frame from the game (web_library.js's web_js_net_send)
@@ -512,6 +587,7 @@ window.HaloNet = (() => {
       return room ? dotted(room.address) : null;
     },
     status,
+    resolveIceServers,
     onChange(listener) {
       listeners.add(listener);
     },

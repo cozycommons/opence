@@ -582,6 +582,16 @@ static const struct config_setting config_settings[] =
 	{ "input.right_stick_dead_zone", _config_integer, "-1", "HALO_RIGHT_STICK_DEAD_ZONE", _environment_value, _platform_all,
 		"How far the controller's right stick moves before it turns the view, in\n"
 		"percent of its travel (0 to 50); -1 for the game's own (27%)." },
+	{ "input.radial_dead_zone", _config_boolean,
+#ifdef HALO_WEB
+		"true",
+#else
+		"false",
+#endif
+		"HALO_RADIAL_DEAD_ZONE", _environment_value, _platform_all,
+		"Apply a circular (radial) magnitude dead zone with smooth rescaling to\n"
+		"the controller's sticks instead of per-axis square clamping, eliminating\n"
+		"diagonal axial snapping on modern controllers. true by default on the web." },
 
 	/* the keyboard and mouse's own controls (port/linux/src/xinput_sdl.c) */
 	{ "controls.move_forward", _config_string, "\"W\"", "HALO_KEY_MOVE_FORWARD", _environment_value, _platform_all,
@@ -1584,12 +1594,6 @@ static const struct config_setting config_settings[] =
 		"Log the renderer's draw counts once a second, and when a map's geometry buffers are made, replaced or released." },
 	{ "debug.gpu_log_programs", _config_boolean, "false", "HALO_GPU_LOG_PROGRAMS", _environment_set_is_true, _platform_web,
 		"Log the state behind each shader program first needed while playing, for tools/web_common_programs.py." },
-	{ "debug.gpu_stable_vertex_arrays", _config_boolean, "false", "HALO_GPU_STABLE_VERTEX_ARRAYS",
-		_environment_set_is_true, _platform_web,
-		"An experiment: the indices of an array the game makes again each frame go\n"
-		"to the browser as they are, not less their smallest, so that its draws\n"
-		"keep one vertex array while the camera moves; draws without indices\n"
-		"from different first vertices of one buffer keep one too." },
 	{ "debug.gpu_trace_frame", _config_integer, "-1", "HALO_GPU_TRACE", _environment_value, _platform_all,
 		"Log every draw of this frame; -1 none." },
 	{ "debug.gpu_trace_constants", _config_boolean, "false", "HALO_GPU_TRACE_CONSTANTS", _environment_set_is_true, _platform_all,

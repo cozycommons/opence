@@ -118,6 +118,7 @@ symbols in this file:
 #include "input/HaloAutoTest.h"
 #include "input.h"
 #include "input/input_abstraction.h"
+#include <math.h>
 #include "interface/player_ui.h"
 #include "main/console.h"
 
@@ -365,6 +366,56 @@ short fix_dead_zone(
 	}
 
 	return 0;
+}
+
+/* port: radial (circular) magnitude dead zone with smooth [dz, 1] -> [0, 1]
+rescaling to avoid diagonal axial snapping on modern sticks when enabled */
+static void fix_stick_dead_zone(
+	short raw_x,
+	short raw_y,
+	short dead_range,
+	boolean radial,
+	short *out_x,
+	short *out_y)
+{
+	if (!radial)
+	{
+		*out_x = fix_dead_zone(raw_x, dead_range);
+		*out_y = fix_dead_zone(raw_y, dead_range);
+		return;
+	}
+	if (dead_range <= 0)
+	{
+		*out_x = raw_x;
+		*out_y = raw_y;
+		return;
+	}
+	{
+		double x = (double)raw_x / (double)SHORT_MAX;
+		double y = (double)raw_y / (double)SHORT_MAX;
+		double dz = (double)dead_range / (double)SHORT_MAX;
+		double mag = sqrt(x * x + y * y);
+		double clamped_mag, scaled, scale;
+		long sx, sy;
+
+		if (mag <= dz || dz >= 1.0)
+		{
+			*out_x = 0;
+			*out_y = 0;
+			return;
+		}
+		clamped_mag = mag > 1.0 ? 1.0 : mag;
+		scaled = (clamped_mag - dz) / (1.0 - dz);
+		scale = (scaled / mag) * (double)SHORT_MAX;
+		sx = (long)(x * scale + (x >= 0.0 ? 0.5 : -0.5));
+		sy = (long)(y * scale + (y >= 0.0 ? 0.5 : -0.5));
+		if (sx > SHORT_MAX) sx = SHORT_MAX;
+		if (sx < SHORT_MIN) sx = SHORT_MIN;
+		if (sy > SHORT_MAX) sy = SHORT_MAX;
+		if (sy < SHORT_MIN) sy = SHORT_MIN;
+		*out_x = (short)sx;
+		*out_y = (short)sy;
+	}
 }
 
 void update_ticks(
@@ -962,19 +1013,26 @@ static void input_get_device_states(
 				input_globals.raw_gamepad_states[gamepad_index].sticks[_gamepad_stick_right].y = input_state.Gamepad.sThumbRY;
 
 				/* port: each stick's dead range is a setting (halo_stick_dead_range), the
-				game's GAMEPAD_STICK_DEAD_RANGE by default */
-				gamepad_state->sticks[_gamepad_stick_left].x = fix_dead_zone(
-					input_state.Gamepad.sThumbLX,
-					halo_stick_dead_range(_gamepad_stick_left));
-				gamepad_state->sticks[_gamepad_stick_left].y = fix_dead_zone(
-					input_state.Gamepad.sThumbLY,
-					halo_stick_dead_range(_gamepad_stick_left));
-				gamepad_state->sticks[_gamepad_stick_right].x = fix_dead_zone(
-					input_state.Gamepad.sThumbRX,
-					halo_stick_dead_range(_gamepad_stick_right));
-				gamepad_state->sticks[_gamepad_stick_right].y = fix_dead_zone(
-					input_state.Gamepad.sThumbRY,
-					halo_stick_dead_range(_gamepad_stick_right));
+				game's GAMEPAD_STICK_DEAD_RANGE by default; input.radial_dead_zone
+				switches to circular magnitude deadzone with smooth rescaling */
+				{
+					boolean radial = halo_stick_radial_dead_zone() != 0;
+
+					fix_stick_dead_zone(
+						input_state.Gamepad.sThumbLX,
+						input_state.Gamepad.sThumbLY,
+						halo_stick_dead_range(_gamepad_stick_left),
+						radial,
+						&gamepad_state->sticks[_gamepad_stick_left].x,
+						&gamepad_state->sticks[_gamepad_stick_left].y);
+					fix_stick_dead_zone(
+						input_state.Gamepad.sThumbRX,
+						input_state.Gamepad.sThumbRY,
+						halo_stick_dead_range(_gamepad_stick_right),
+						radial,
+						&gamepad_state->sticks[_gamepad_stick_right].x,
+						&gamepad_state->sticks[_gamepad_stick_right].y);
+				}
 			}
 			else
 			{

@@ -88,7 +88,22 @@ enum
 	_web_shaders_compiled = _web_vertex_arrays_deleted + 1,
 	_web_shader_source_bytes = _web_shaders_compiled + 1,
 	_web_programs_linked = _web_shader_source_bytes + 1,
-	WEB_SHARED_WORDS = _web_programs_linked + 1,
+	/* the game's, for non-blocking gamepad rumble on the web (xinput_sdl.c ->
+	touch.js): WEB_RUMBLE_PORTS slots, WEB_RUMBLE_WORDS words each:
+	left (0..65535), right (0..65535), duration_ms, seq (incremented with
+	release semantics after storing the first three words) */
+	_web_rumble_ports = _web_programs_linked + 1,
+	WEB_RUMBLE_PORTS = 4,
+	WEB_RUMBLE_WORDS = 4,
+	WEB_SHARED_WORDS = _web_rumble_ports + WEB_RUMBLE_PORTS * WEB_RUMBLE_WORDS,
+};
+
+enum
+{
+	_web_rumble_left = 0,
+	_web_rumble_right = 1,
+	_web_rumble_duration = 2,
+	_web_rumble_seq = 3,
 };
 
 #define WEB_TOUCH_INPUTS 17

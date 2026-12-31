@@ -22,7 +22,7 @@ has the run's certificate, whose hash the game signals.
 
 window.HaloP2P = (() => {
   // (port/linux/src/port_config.c's network.stun_servers, as net.js)
-  const ICE_SERVERS = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+  const DEFAULT_ICE_SERVERS = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
   const COMMAND_CREATE = 1;
   const COMMAND_CONNECT = 2;
   const COMMAND_CANDIDATES = 3;
@@ -35,14 +35,85 @@ window.HaloP2P = (() => {
   // (a channel that holds this much unsent drops what is sent to it, as a
   // full network would)
   const BUFFERED_LIMIT = 1 << 20;
+  const HEARTBEAT_MS = 2000;
+  const KEEPALIVE = new Uint8Array([0]);
 
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   let game = null;
   let certificate = null;
   let fingerprintTold = false;
-  // index → { pc, dc, chain (the commands, in order), closed }
+  // index → { pc, dc, chain (the commands, in order), closed, hasTurn }
   const connections = new Map();
+  let stopHeartbeat = null;
+
+  function validIceServer(entry) {
+    if (!entry || typeof entry !== 'object') return false;
+    if (typeof entry.urls === 'string') return entry.urls.length > 0;
+    return Array.isArray(entry.urls) && entry.urls.length > 0 &&
+      entry.urls.every((url) => typeof url === 'string' && url.length > 0);
+  }
+
+  function resolveIceServers() {
+    const runtime = Array.isArray(window.COZY_ICE_SERVERS)
+      ? window.COZY_ICE_SERVERS.filter(validIceServer)
+      : [];
+    return [...runtime, ...DEFAULT_ICE_SERVERS];
+  }
+
+  function hasTurnServers(servers) {
+    return servers.some((entry) => {
+      const urls = typeof entry.urls === 'string' ? [entry.urls] : entry.urls;
+      return urls.some((url) => /^turns?:/i.test(url));
+    });
+  }
+
+  function startBackgroundTimer(onTick, ms) {
+    if (typeof Worker === 'function' && typeof Blob === 'function' &&
+        typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      try {
+        const blob = new Blob([`setInterval(() => postMessage(0), ${ms});`], { type: 'text/javascript' });
+        const url = URL.createObjectURL(blob);
+        const worker = new Worker(url);
+        worker.onmessage = onTick;
+        return () => {
+          worker.terminate();
+          URL.revokeObjectURL(url);
+        };
+      } catch {
+        // fall through to setInterval
+      }
+    }
+    const id = setInterval(onTick, ms);
+    return () => clearInterval(id);
+  }
+
+  function sendKeepalives() {
+    for (const entry of connections.values()) {
+      if (!entry.closed && entry.dc && entry.dc.readyState === 'open' && entry.dc.bufferedAmount < BUFFERED_LIMIT) {
+        try {
+          entry.dc.send(KEEPALIVE);
+        } catch {
+          // closing
+        }
+      }
+    }
+  }
+
+  function syncHeartbeat() {
+    const need = typeof document !== 'undefined' && Boolean(document.hidden) && connections.size > 0;
+    if (need && !stopHeartbeat) {
+      stopHeartbeat = startBackgroundTimer(sendKeepalives, HEARTBEAT_MS);
+    } else if (!need && stopHeartbeat) {
+      const stop = stopHeartbeat;
+      stopHeartbeat = null;
+      stop();
+    }
+  }
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', syncHeartbeat);
+  }
 
   function attach(module) {
     game = module;
@@ -81,10 +152,15 @@ window.HaloP2P = (() => {
     const password = /^a=ice-pwd:(\S+)/m.exec(sdp);
     if (!ufrag || !password) return;
     const addresses = [];
-    for (const match of sdp.matchAll(/^a=candidate:\S+ \d+ udp \d+ (\d+\.\d+\.\d+\.\d+) (\d+) typ (host|srflx)/gim)) {
-      addresses.push({ text: `${match[1]}:${match[2]}`, public: match[3] === 'srflx' });
+    const candidatePattern = entry.hasTurn
+      ? /^a=candidate:\S+ \d+ udp \d+ (\d+\.\d+\.\d+\.\d+) (\d+) typ (host|srflx|relay)/gim
+      : /^a=candidate:\S+ \d+ udp \d+ (\d+\.\d+\.\d+\.\d+) (\d+) typ (host|srflx)/gim;
+    for (const match of sdp.matchAll(candidatePattern)) {
+      const kind = match[3].toLowerCase();
+      const rank = kind === 'srflx' ? 2 : kind === 'relay' ? 1 : 0;
+      addresses.push({ text: `${match[1]}:${match[2]}`, rank });
     }
-    addresses.sort((a, b) => b.public - a.public);
+    addresses.sort((a, b) => b.rank - a.rank);
     const unique = [...new Set(addresses.map((address) => address.text))].slice(0, MAXIMUM_ADDRESSES);
     const names = [];
     for (const match of sdp.matchAll(/^a=candidate:\S+ \d+ udp \d+ ([0-9a-zA-Z-]+\.local) (\d+) typ host/gim)) {
@@ -105,7 +181,9 @@ window.HaloP2P = (() => {
   }
 
   async function create(index, entry) {
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS, certificates: [await certificateMade()] });
+    const iceServers = resolveIceServers();
+    entry.hasTurn = hasTurnServers(iceServers);
+    const pc = new RTCPeerConnection({ iceServers, certificates: [await certificateMade()] });
     const dc = pc.createDataChannel('opence', { negotiated: true, id: 0, ordered: false, maxRetransmits: 0 });
     entry.pc = pc;
     entry.dc = dc;
@@ -116,7 +194,9 @@ window.HaloP2P = (() => {
     dc.binaryType = 'arraybuffer';
     dc.onmessage = (event) => {
       if (!game || entry.closed || !(event.data instanceof ArrayBuffer) || !event.data.byteLength) return;
-      withBytes(new Uint8Array(event.data), (pointer) => game._web_p2p_receive(index, pointer, event.data.byteLength));
+      const bytes = new Uint8Array(event.data);
+      if (bytes.length === 1 && bytes[0] === 0) return;
+      withBytes(bytes, (pointer) => game._web_p2p_receive(index, pointer, bytes.length));
     };
     pc.onicecandidate = () => describe(index, entry);
     await pc.setLocalDescription(await pc.createOffer());
@@ -177,9 +257,10 @@ window.HaloP2P = (() => {
     if (kind === COMMAND_CREATE) {
       const old = connections.get(index);
       if (old) close(old);
-      const entry = { closed: false };
+      const entry = { closed: false, hasTurn: false };
       entry.chain = create(index, entry).catch((error) => console.warn('internet play: WebRTC:', error));
       connections.set(index, entry);
+      syncHeartbeat();
       return;
     }
     const entry = connections.get(index);
@@ -189,6 +270,7 @@ window.HaloP2P = (() => {
       connections.delete(index);
       entry.chain = entry.chain.then(() => close(entry));
       close(entry);
+      syncHeartbeat();
     } else if (kind === COMMAND_CONNECT) {
       entry.chain = entry.chain.then(() => !entry.closed && connect(entry, text))
         .catch((error) => console.warn('internet play: WebRTC:', error));
@@ -197,5 +279,5 @@ window.HaloP2P = (() => {
     }
   }
 
-  return { attach, command };
+  return { attach, command, resolveIceServers };
 })();

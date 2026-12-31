@@ -48,6 +48,9 @@ extern unsigned char network_aim_assist_block_mouse(void);
 #include "keyboard_prompts.h"
 #include "controller_buttons.h"
 #include "controller_remap.h"
+#ifdef HALO_WEB
+#include "../../web/src/web_shared.h"
+#endif
 
 #include <SDL3/SDL.h>
 #include <math.h>
@@ -186,6 +189,19 @@ short halo_stick_dead_range(short stick)
 		}
 	}
 	return ranges[stick ? 1 : 0];
+}
+
+int halo_stick_radial_dead_zone(void)
+{
+	static int radial;
+	static unsigned long read_at = (unsigned long)-1;
+
+	if (read_at != config_changes())
+	{
+		read_at = config_changes();
+		radial = config_boolean("input.radial_dead_zone") != 0;
+	}
+	return radial;
 }
 
 /* radians of yaw and pitch for the mouse motion since the last call; the
@@ -1931,6 +1947,33 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 	return ERROR_SUCCESS;
 }
 
+static BOOL rumble_should_send(BOOL same_pad, BOOL same_val, BOOL was_zero, BOOL is_zero, Uint64 elapsed, BOOL web)
+{
+	(void)same_pad;
+	if (is_zero)
+		return !was_zero;
+	if (was_zero)
+		return TRUE;
+	if (same_val)
+		return elapsed >= (web ? 1500u : 50u);
+	return web ? (elapsed >= 50u) : TRUE;
+}
+
+#ifdef HALO_WEB
+static void web_rumble_write(int slot, WORD left, WORD right, unsigned int duration_ms)
+{
+	int base;
+
+	if (slot < 0 || slot >= WEB_RUMBLE_PORTS)
+		return;
+	base = _web_rumble_ports + slot * WEB_RUMBLE_WORDS;
+	__atomic_store_n(&web_shared[base + _web_rumble_left], (int32_t)left, __ATOMIC_RELAXED);
+	__atomic_store_n(&web_shared[base + _web_rumble_right], (int32_t)right, __ATOMIC_RELAXED);
+	__atomic_store_n(&web_shared[base + _web_rumble_duration], (int32_t)duration_ms, __ATOMIC_RELAXED);
+	__atomic_fetch_add(&web_shared[base + _web_rumble_seq], 1, __ATOMIC_RELEASE);
+}
+#endif
+
 DWORD WINAPI XInputSetState(HANDLE device, PXINPUT_FEEDBACK feedback)
 {
 	static pthread_mutex_t rumble_cache_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -1945,6 +1988,10 @@ DWORD WINAPI XInputSetState(HANDLE device, PXINPUT_FEEDBACK feedback)
 	int count;
 	BOOL should_send = FALSE;
 	Uint64 now_ms;
+#ifdef HALO_WEB
+	int pad_slot = port;
+	int slot_index;
+#endif
 
 	if (!feedback)
 		return ERROR_INVALID_PARAMETER;
@@ -1961,6 +2008,16 @@ DWORD WINAPI XInputSetState(HANDLE device, PXINPUT_FEEDBACK feedback)
 #endif
 	count = sdl_gamepads(gamepads);
 	pad = port_gamepad(gamepads, count, port);
+#ifdef HALO_WEB
+	for (slot_index = 0; slot_index < count; slot_index++)
+	{
+		if (gamepads[slot_index] == pad)
+		{
+			pad_slot = slot_index;
+			break;
+		}
+	}
+#endif
 	/* (a DualSense's adaptive triggers: which pad this port has, and the
 	motors, after which the triggers are sent again: dualsense.c) */
 	dualsense_port(port, pad, left, right);
@@ -1981,36 +2038,11 @@ DWORD WINAPI XInputSetState(HANDLE device, PXINPUT_FEEDBACK feedback)
 		BOOL is_zero = (left == 0 && right == 0);
 		Uint64 elapsed = now_ms - last_rumble_ms[port];
 
-		if (is_zero)
-		{
-			/* Never spam blocking SDL_RumbleGamepad(0, 0) every frame while idle/in menus. */
-			should_send = !was_zero;
-		}
-		else if (was_zero)
-		{
-			/* Start of a rumble impulse: send immediately for crisp feedback. */
-			should_send = TRUE;
-		}
-		else if (same_val)
-		{
 #ifdef HALO_WEB
-			/* Emscripten SDL_RumbleGamepad runs a 3000ms dual-rumble via blocking
-			MAIN_THREAD_EM_ASM_INT; refresh well before expiry without per-frame stalls. */
-			should_send = elapsed >= 1500;
+		should_send = rumble_should_send(same_pad, same_val, was_zero, is_zero, elapsed, TRUE);
 #else
-			should_send = elapsed >= 50;
+		should_send = rumble_should_send(same_pad, same_val, was_zero, is_zero, elapsed, FALSE);
 #endif
-		}
-		else
-		{
-#ifdef HALO_WEB
-			/* Coalesce rapid motor-strength changes to <= 20 Hz so 1P-4P couch play
-			never stalls the WASM game thread / input_mutex on main-thread proxies. */
-			should_send = elapsed >= 50;
-#else
-			should_send = TRUE;
-#endif
-		}
 		if (should_send)
 		{
 			last_rumble_pad[port] = pad;
@@ -2025,8 +2057,9 @@ DWORD WINAPI XInputSetState(HANDLE device, PXINPUT_FEEDBACK feedback)
 		/* the game refreshes the motors every frame; rumble a little longer
 		than that so they do not stutter */
 #ifdef HALO_WEB
-		/* (refreshed every 1500 ms above) */
-		SDL_RumbleGamepad(pad, left, right, 2000);
+		/* Write into web_shared so the page applies vibrationActuator.playEffect
+		asynchronously on rAF without blocking the WASM worker thread. */
+		web_rumble_write(pad_slot, left, right, (left || right) ? 2000u : 0u);
 #else
 		SDL_RumbleGamepad(pad, left, right, 100);
 #endif
