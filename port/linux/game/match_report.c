@@ -65,6 +65,7 @@ static void match_report_send(const char *text)
 static struct
 {
 	boolean playing;
+	boolean campaign;
 	boolean over;
 	boolean told;
 	boolean cut_short;
@@ -72,6 +73,38 @@ static struct
 	long over_time;
 	real seconds;
 } match_report;
+
+static char match_report_leave_reason[32];
+
+void match_report_set_leave_reason(
+	char const *reason)
+{
+	if (!reason || !reason[0])
+	{
+		match_report_leave_reason[0] = 0;
+		return;
+	}
+	/* Keep the first specific disconnect reason until left is emitted. */
+	if (!match_report_leave_reason[0])
+		snprintf(match_report_leave_reason, sizeof(match_report_leave_reason), "%s", reason);
+}
+
+static void match_report_send_left(
+	void)
+{
+	struct server_json json;
+	char const *reason = match_report_leave_reason[0] ? match_report_leave_reason : "quit";
+
+	server_json_begin(&json);
+	server_json_object_begin(&json, NULL);
+	server_json_string(&json, "event", "left");
+	server_json_string(&json, "reason", reason);
+	server_json_object_end(&json);
+	if (!json.failed)
+		match_report_send(server_json_text(&json));
+	server_json_free(&json);
+	match_report_leave_reason[0] = 0;
+}
 
 static struct
 {
@@ -125,6 +158,7 @@ void match_report_start(void)
 	if (!game_engine_running())
 		return;
 	csmemset(&match_report, 0, sizeof(match_report));
+	match_report_leave_reason[0] = 0;
 	match_stats_start(TICKS_PER_SECOND, late);
 	data_iterator_new(&iterator, player_data);
 	/* (even this machine's players were added on the host before it loaded) */
@@ -392,6 +426,7 @@ static void match_report_map_wait_update(
 	if (!json.failed)
 		match_report_send(server_json_text(&json));
 	server_json_free(&json);
+	match_report_set_leave_reason("map_missing");
 	map_wait.name[0] = 0;
 }
 
@@ -410,16 +445,26 @@ void match_report_update(
 	if (main_menu_loaded)
 	{
 		/* (the menus, not the lobby between a server's games) */
-		if (match_report.playing && game_connection() != _game_connection_network_client &&
+		if ((match_report.playing || match_report.campaign) &&
+			game_connection() != _game_connection_network_client &&
 			game_connection() != _game_connection_network_server)
 		{
-			match_report_send("{\"event\":\"left\"}");
+			match_report_send_left();
 			csmemset(&match_report, 0, sizeof(match_report));
 		}
 		return;
 	}
-	if (!game_in_progress() || !game_engine_running())
+	if (!game_in_progress())
 		return;
+	if (!game_engine_running())
+	{
+		if (!match_report.campaign && web_shared[_web_scene_mode] == 0)
+		{
+			match_report.campaign = TRUE;
+			match_report_leave_reason[0] = 0;
+		}
+		return;
+	}
 	now = game_time_get();
 	if (now < match_report.last_time)
 		match_report_start();
@@ -454,6 +499,12 @@ void match_report_update(
 }
 
 #else
+
+void match_report_set_leave_reason(
+	char const *reason)
+{
+	(void)reason;
+}
 
 void match_report_cut_short(
 	void)

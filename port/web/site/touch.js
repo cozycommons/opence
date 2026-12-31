@@ -27,6 +27,9 @@ window.HaloTouch = (() => {
   const PRESSES = 27;
   const LOOK = 44;
   const HAS_TOUCHSCREEN = 50;
+  const RUMBLE_PORTS = 591;
+  const RUMBLE_PORT_COUNT = 4;
+  const RUMBLE_WORDS = 4;
   // touch_input.c's _touch_scene_* bits
   const SCENE_KNOWN = 1;
   const SCENE_MENUS = 2;
@@ -78,6 +81,7 @@ window.HaloTouch = (() => {
   let shown = false;
   let bindingsSerial = -1;
   let lastVibration = 0;
+  const lastRumbleSeq = [0, 0, 0, 0];
   const fingers = new Map();
   const held = new Map();
   let stick = null;
@@ -255,8 +259,48 @@ window.HaloTouch = (() => {
     write();
   }
 
+  function pollGamepadRumble() {
+    if (!words || !navigator.getGamepads) return;
+    let connected = null;
+    for (let port = 0; port < RUMBLE_PORT_COUNT; port++) {
+      const slot = base + RUMBLE_PORTS + port * RUMBLE_WORDS;
+      const seq = Atomics.load(words, slot + 3);
+      if (seq === lastRumbleSeq[port]) continue;
+      lastRumbleSeq[port] = seq;
+      const left = Atomics.load(words, slot + 0);
+      const right = Atomics.load(words, slot + 1);
+      const duration = Atomics.load(words, slot + 2);
+      if (!connected) {
+        connected = [...navigator.getGamepads()].filter((pad) => pad && pad.connected);
+      }
+      const pad = connected[port];
+      const actuator = pad && pad.vibrationActuator;
+      if (!actuator || typeof actuator.playEffect !== 'function') continue;
+      if (left <= 0 && right <= 0) {
+        if (typeof actuator.reset === 'function') {
+          Promise.resolve(actuator.reset()).catch(() => {});
+        } else {
+          Promise.resolve(actuator.playEffect('dual-rumble', {
+            startDelay: 0,
+            duration: 0,
+            strongMagnitude: 0,
+            weakMagnitude: 0,
+          })).catch(() => {});
+        }
+      } else {
+        Promise.resolve(actuator.playEffect('dual-rumble', {
+          startDelay: 0,
+          duration: Math.max(0, duration),
+          strongMagnitude: Math.min(1, Math.max(0, left / 65535)),
+          weakMagnitude: Math.min(1, Math.max(0, right / 65535)),
+        })).catch(() => {});
+      }
+    }
+  }
+
   function frame() {
     if (!words) return;
+    pollGamepadRumble();
     const want = setting();
     if (want !== shown) {
       shown = want;
@@ -285,6 +329,7 @@ window.HaloTouch = (() => {
     if (!module || !module._web_state || !module.HEAPU32) return;
     words = new Int32Array(module.HEAPU32.buffer);
     base = module._web_state() >> 2;
+    lastRumbleSeq.fill(0);
     Atomics.store(words, base + HAS_TOUCHSCREEN, navigator.maxTouchPoints > 0 ? 1 : 0);
     overlay = element;
     overlay.textContent = '';

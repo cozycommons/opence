@@ -385,6 +385,7 @@ symbols in this file:
 #include "networking/network_client_manager.h"
 #include "network_lobby.h" /* port: port/linux/game/network_lobby.c */
 boolean match_report_map_waits(char const *map_name, boolean known); /* port: port/linux/game/match_report.c */
+void match_report_set_leave_reason(char const *reason); /* port: port/linux/game/match_report.c */
 #include "network_map_vote.h" /* port: port/linux/game/network_map_vote.c */
 #include "mcc_load_network.h" /* port: bounded MCC conversion wait */
 #include "networking/network_client_message_handler.h"
@@ -1133,6 +1134,7 @@ void network_game_client_game_shutdown(
 	network_game_client_set_error(
 		client,
 		_network_game_client_error_server_shutdown);
+	match_report_set_leave_reason("host_shutdown");
 
 	network_event("the game host is shutting down");
 	network_game_client_all_local_players_have_quit();
@@ -1382,6 +1384,7 @@ boolean network_game_client_game_settings_updated(
 			if (!network_game_is_splitscreen_local() &&
 				!cache_files_map_present(message_packet->map.name, (unsigned long)message_packet->map.version))
 			{
+				match_report_set_leave_reason("map_missing");
 				return FALSE;
 			}
 
@@ -2558,6 +2561,11 @@ void network_game_client_rejected_by_game(
 	}
 	/* port: why, for the server browser's line (p2p_join_progress) */
 	p2p_join_refused(rejection_code);
+	if (rejection_code == _rejection_code_blacklisted_machine)
+		match_report_set_leave_reason("kicked");
+	else if (rejection_code == _rejection_code_version_too_old ||
+		rejection_code == _rejection_code_version_too_new)
+		match_report_set_leave_reason("version_mismatch");
 	/* port: the join went to the pregame screen at once (and a machine
 	refused a game in progress, network_game_server_refuse_late_joiner, is in
 	it): with no game behind it, it is left for the main menu, which says
@@ -3307,6 +3315,7 @@ static boolean network_game_client_idle_pregame(
 	{
 		if (!network_connection_active(client->connection))
 		{
+			match_report_set_leave_reason("host_shutdown");
 			display_error_when_main_menu_loaded(4);
 
 			return FALSE;
@@ -3330,6 +3339,7 @@ static boolean network_game_client_idle_ingame(
 		!network_connection_connected(client->connection))
 	{
 		error(_error_silent, "new idle in game abort hit");
+		match_report_set_leave_reason("host_shutdown");
 		display_error_when_main_menu_loaded(_error_network_server_shut_down);
 		success = FALSE;
 	}
@@ -3340,6 +3350,7 @@ static boolean network_game_client_idle_ingame(
 		/* (port: not at once, network_game_client_network_lost) */
 		if (network_game_client_network_lost())
 		{
+			match_report_set_leave_reason("timeout");
 			display_error_when_main_menu_loaded(_error_network_connection_lost);
 			network_event("network connection went down (idle in game)!");
 			success = FALSE;
@@ -3370,6 +3381,7 @@ static boolean network_game_client_idle_ingame(
 	if (success && mcc_load_network_client_expired())
 	{
 		network_event("MCC loading exceeded its bounded conversion window");
+		match_report_set_leave_reason("timeout");
 		display_error_when_main_menu_loaded(_error_network_connection_lost);
 		success = FALSE;
 	}
@@ -3392,8 +3404,13 @@ static boolean network_game_client_idle_ingame(
 				!network_connection_connected(client->connection))
 			{
 				error(_error_silent, "new2 idle in game abort hit");
+				match_report_set_leave_reason("host_shutdown");
 				display_error_when_main_menu_loaded(_error_network_server_shut_down);
 				success = FALSE;
+			}
+			else
+			{
+				match_report_set_leave_reason("timeout");
 			}
 
 			network_event("network_connection_idle() failed in network_game_client_idle_ingame()");
@@ -3413,6 +3430,7 @@ static boolean network_game_client_idle_postgame(
 	if (!success)
 	{
 		error(_error_silent, "network connection went down!");
+		match_report_set_leave_reason("timeout");
 		display_error_when_main_menu_loaded(_error_network_connection_lost);
 	}
 	else
@@ -3424,6 +3442,7 @@ static boolean network_game_client_idle_postgame(
 			{
 				return TRUE;
 			}
+			match_report_set_leave_reason("timeout");
 		}
 		else if (!(success = network_game_client_process_incoming_messages(client)))
 		{
@@ -3435,6 +3454,7 @@ static boolean network_game_client_idle_postgame(
 	{
 		if (!network_connection_active(client->connection))
 		{
+			match_report_set_leave_reason("host_shutdown");
 			display_error_when_main_menu_loaded(4);
 
 			return FALSE;
@@ -3531,6 +3551,7 @@ void network_game_client_tell_version(
 	}
 	network_event("not joining a host of network version %u%s (this machine's is %u)", theirs,
 		distributed ? "" : " with the lockstep netcode", ours);
+	match_report_set_leave_reason("version_mismatch");
 	platform_show_message("Halo: cannot join this game", message);
 }
 

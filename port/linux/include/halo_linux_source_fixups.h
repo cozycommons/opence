@@ -174,6 +174,7 @@ char const *server_director_first_level(void);
 32767: input.left_stick_dead_zone and input.right_stick_dead_zone, else the
 game's own (port/linux/src/xinput_sdl.c) */
 short halo_stick_dead_range(short stick);
+int halo_stick_radial_dead_zone(void);
 /* the mouse in the menus (source/interface/ui_widget.c) */
 #include "halo_ui_pointer.h"
 /* the debug camera's mouse and keys (source/camera/director.c): whether the
